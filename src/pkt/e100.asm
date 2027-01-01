@@ -1,0 +1,427 @@
+; E100P - packet driver dla Intel EtherExpress PRO/100 (82557/8/9, ICH; PCI)
+%define DRVNAME 'Intel PRO/100'
+%define DRVTYPE 0x71
+%define IOBAR 1
+NRX       equ 16                ; 8 nie miesci okna TCP pocietego na ramki 576 B
+CFG       equ 0C00h             ; blok konfiguracji / adresu stacji (30 B)
+TCB       equ 0C20h             ; 16 B naglowka, ramka tuz za nim
+TXBUF     equ TCB+16
+RFD       equ 1240h             ; NRX * (16 B naglowka + 1520 B danych)
+RFDLEN    equ 1536
+INIT_BASE equ RFD+NRX*RFDLEN
+%include "core.inc"
+
+; CSR: 0 status, 1 potwierdzenia, 2 komenda, 3 maska, 4 wskaznik, 8 PORT, 0Eh EEPROM, 10h MDI
+CUSTART   equ 10h
+RUSTART   equ 01h
+RUABORT   equ 04h
+INTMASK   equ 0ACh              ; zostaja: FR (ramka) i RNR (brak buforow)
+
+; AL = komenda, EBX = wskaznik fizyczny (tylko gdy start/baza)
+scb:    mov  ah,al
+        call scbwait
+        mov  dx,[io]
+        add  dx,4
+        xchg eax,ebx
+        out  dx,eax
+        xchg eax,ebx
+        sub  dx,2
+        mov  al,ah
+        out  dx,al
+        ret
+scbwait:push cx                 ; karta przyjela poprzednia komende?
+        push ax
+        mov  dx,[io]
+        add  dx,2
+        xor  cx,cx
+.w:     in   al,dx
+        or   al,al
+        jz   .k
+        in   al,61h
+        loop .w
+.k:     pop  ax
+        pop  cx
+        ret
+
+hw_irqcheck:
+        mov  dx,[io]
+        in   ax,dx
+        cmp  ah,0FFh            ; karty nie ma
+        je   .no
+        cmp  ah,1
+        ret                     ; CF=1, gdy AH=0
+.no:    stc
+        ret
+
+hw_isr: mov  bp,32
+.again: mov  dx,[io]
+        inc  dx
+        in   al,dx
+        or   al,al
+        jz   .end
+        out  dx,al              ; potwierdz wszystko, co widac
+        call rxring
+        mov  dx,[io]            ; odbiornik stoi? (RUS != Ready)
+        in   al,dx
+        and  al,3Ch
+        cmp  al,10h
+        je   .nx
+        call rustart
+.nx:    dec  bp
+        jnz  .again
+.end:   ret
+
+rustart:mov  bx,[rxcur]
+        mov  word [bx],0
+        movzx ebx,bx
+        add  ebx,[segphys]
+        mov  al,RUSTART
+        jmp  scb
+
+rxring: mov  bx,[rxcur]
+        mov  ax,[bx]
+        test ah,80h
+        jz   .end
+        test ah,20h             ; OK
+        jz   .bad
+        mov  cx,[bx+12]
+        and  cx,3FFFh
+        cmp  cx,14
+        jb   .bad
+        cmp  cx,1514
+        ja   .bad
+        lea  si,[bx+16]
+        call deliver
+        jmp  .next
+.bad:   inc  dword [st_ine]
+.next:  mov  bx,[rxcur]
+        mov  di,bx              ; DI = poprzedni deskryptor (ma znacznik konca)
+        sub  di,RFDLEN
+        cmp  bx,RFD
+        jne  .p
+        mov  di,RFD+(NRX-1)*RFDLEN
+.p:     mov  word [bx+12],0
+        mov  word [bx+2],8000h  ; nowy koniec listy
+        mov  word [bx],0
+        mov  word [di+2],0
+        add  bx,RFDLEN
+        cmp  bx,INIT_BASE
+        jb   .s
+        mov  bx,RFD
+.s:     mov  [rxcur],bx
+        jmp  rxring
+.end:   ret
+
+; czeka na koniec poprzedniej komendy jednostki nadawczej
+hw_txwait:
+        push cx
+        mov  dx,[io]
+        xor  cx,cx
+.w:     in   al,dx
+        test al,0C0h            ; CU bezczynna
+        jnz  .b
+        call scbwait
+        cmp  byte [cuwait],0
+        je   .ok
+        mov  bx,[cublk]
+        test byte [bx+1],80h    ; blok wykonany
+        jnz  .ok
+        mov  dx,[io]
+.b:     in   al,61h
+        loop .w
+        inc  dword [st_oute]
+.ok:    mov  byte [cuwait],0
+        pop  cx
+        ret
+
+; BX = blok komend, AX = komenda; uruchamia CU
+cugo:   mov  word [bx],0
+        or   ax,8000h           ; ostatni na liscie
+        mov  [bx+2],ax
+        mov  dword [bx+4],-1
+        mov  [cublk],bx
+        mov  byte [cuwait],1
+        movzx ebx,bx
+        add  ebx,[segphys]
+        mov  al,CUSTART
+        jmp  scb
+
+hw_txgo:mov  bx,TCB             ; CX = dlugosc
+        mov  dword [bx+8],-1    ; tryb prosty: dane za naglowkiem
+        or   cx,8000h
+        mov  [bx+12],cx
+        mov  word [bx+14],0E0h  ; nadawaj dopiero cala ramke
+        mov  ax,4
+        jmp  cugo
+
+; filtr odbioru przez blok Configure; CX = tryb 1..6
+hw_setmode:
+        mov  al,48h
+        mov  ah,05h
+        cmp  cx,3
+        jae  .b
+        or   al,2               ; bez rozgloszeniowych
+.b:     cmp  cx,4
+        jb   .m
+        or   ah,8               ; wszystkie multicast
+.m:     cmp  cx,6
+        jne  .p
+        or   al,1               ; promiscuous
+.p:     mov  [cfgdata+15],al
+        mov  [cfgdata+21],ah
+sendcfg:call hw_txwait
+        mov  si,cfgdata
+        mov  di,CFG+8
+        mov  cx,11
+        rep  movsw
+        mov  bx,CFG
+        mov  ax,2
+        call cugo
+        jmp  hw_txwait
+
+hw_stop:mov  dx,[io]
+        add  dx,3
+        mov  al,1               ; maska wszystkich przerwan
+        out  dx,al
+        mov  al,RUABORT
+        call scb
+        call scbwait
+hwreset:mov  eax,2              ; selektywny reset, potem pelny
+        call .port
+        xor  eax,eax
+        call .port
+        mov  dx,[io]
+        add  dx,3
+        mov  al,1
+        out  dx,al
+        ret
+.port:  mov  dx,[io]
+        add  dx,8
+        out  dx,eax
+        mov  cx,40
+.d:     in   al,61h
+        loop .d
+        ret
+
+segphys dd 0
+rxcur   dw RFD
+cublk   dw 0
+cuwait  db 0
+cfgdata db 22,8,0,0,0,80h,32h,3,1,0,2Eh,0,60h,0,0F2h,48h,0,40h,0F2h,80h,3Fh,5
+res_end:
+        times -((res_end-$$+100h) > CFG) db 0   ; blad kompilacji, gdy kod wchodzi na bufory
+
+%include "load.inc"
+%include "pci.inc"
+PHY0 equ 1
+%include "mii.inc"
+
+hw_probe:
+        xor  eax,eax
+        mov  ax,cs
+        shl  eax,4
+        mov  [segphys],eax
+        call hwreset
+        mov  cx,2
+        call delay_ms
+        call eesize
+        xor  bx,bx
+        mov  di,mac
+.r:     call eeread
+        stosw
+        inc  bx
+        cmp  bx,3
+        jb   .r
+        mov  ax,[mac]
+        and  ax,[mac+2]
+        inc  ax
+        jz   .bad
+        mov  ax,[mac]
+        or   ax,[mac+2]
+        or   ax,[mac+4]
+        jz   .bad
+        clc
+        ret
+.bad:   mov  dx,m_eeprom
+        stc
+        ret
+
+; --- EEPROM 93C46/93C66 (6 lub 8 bitow adresu) ---
+eestart:mov  dx,[io]            ; CS + bit startu + "czytaj"
+        add  dx,0Eh
+        mov  ax,2
+        out  dx,ax
+        call eedly
+        mov  si,6               ; 110b
+        mov  cx,3
+.b:     mov  ax,si
+        shr  al,2
+        and  al,1
+        call eebit
+        shl  si,1
+        loop .b
+        ret
+eebit:  shl  al,2               ; AL = bit -> AL = bit z EEPROM
+        or   al,2
+        xor  ah,ah
+        out  dx,ax
+        call eedly
+        or   al,1
+        out  dx,ax
+        call eedly
+        push ax
+        in   ax,dx
+        shr  al,3
+        and  al,1
+        mov  [eebitv],al
+        pop  ax
+        and  al,~1
+        out  dx,ax
+        call eedly
+        mov  al,[eebitv]
+        ret
+eedly:  push ax
+        in   al,61h
+        in   al,61h
+        in   al,61h
+        in   al,61h
+        pop  ax
+        ret
+eesize: call eestart            ; po ostatnim bicie adresu EEPROM wystawia 0
+        mov  byte [eebits],0
+.l:     xor  al,al
+        call eebit
+        inc  byte [eebits]
+        or   al,al
+        jz   .e
+        cmp  byte [eebits],8
+        jb   .l
+.e:     jmp  eestop
+eestop: xor  ax,ax
+        out  dx,ax
+        jmp  eedly
+eeread: push cx                 ; BX = slowo -> AX
+        call eestart
+        movzx cx,byte [eebits]
+        push cx
+        mov  ax,16
+        sub  ax,cx
+        mov  cx,ax
+        mov  si,bx
+        shl  si,cl
+        pop  cx
+.a:     mov  ax,si
+        shr  ax,15
+        call eebit
+        shl  si,1
+        loop .a
+        mov  cx,16
+.d:     xor  al,al
+        call eebit
+        shr  al,1
+        rcl  si,1
+        loop .d
+        call eestop
+        mov  ax,si
+        pop  cx
+        ret
+
+; AL = rejestr PHY -> AX
+miird:  push cx
+        movzx eax,al
+        shl  eax,16
+        movzx ecx,byte [phy]
+        shl  ecx,21
+        or   eax,ecx
+        or   eax,08000000h
+        mov  dx,[io]
+        add  dx,10h
+        out  dx,eax
+        xor  cx,cx
+.w:     in   al,61h
+        in   eax,dx
+        test eax,10000000h
+        jnz  .k
+        loop .w
+        mov  ax,-1
+.k:     pop  cx
+        ret
+hw_fulldup:
+        or   byte [cfgdata+19],40h
+        ret
+
+hw_init:
+        mov  dx,m_link
+        call print
+        call miilink
+        xor  ebx,ebx
+        mov  al,6               ; baza RU = 0
+        call scb
+        xor  ebx,ebx
+        mov  al,60h             ; baza CU = 0
+        call scb
+        mov  si,mac             ; adres stacji
+        mov  di,CFG+8
+        mov  cx,3
+        rep  movsw
+        mov  bx,CFG
+        mov  ax,1
+        call cugo
+        call hw_txwait
+        test byte [CFG+1],20h
+        jz   .bad
+        mov  cx,3
+        call hw_setmode
+        test byte [CFG+1],20h
+        jz   .bad
+        mov  di,RFD             ; pierscien odbiorczy
+        mov  eax,[segphys]
+        add  eax,RFD
+        mov  cx,NRX
+.d:     add  eax,RFDLEN
+        mov  dword [di],0
+        mov  [di+4],eax
+        mov  dword [di+8],-1
+        mov  dword [di+12],1520<<16
+        add  di,RFDLEN
+        loop .d
+        sub  eax,NRX*RFDLEN
+        mov  [RFD+(NRX-1)*RFDLEN+4],eax
+        mov  word [RFD+(NRX-1)*RFDLEN+2],8000h
+        clc
+        ret
+.bad:   mov  dx,m_cfg
+        stc
+        ret
+
+hw_start:
+        mov  dx,[io]
+        inc  dx
+        mov  al,0FFh
+        out  dx,al
+        call rustart
+        call scbwait
+        mov  dx,[io]
+        add  dx,3
+        mov  al,INTMASK
+        out  dx,al
+        ret
+
+eebits  db 0
+eebitv  db 0
+m_help  db 'Uzycie: E100P [0x60] [/n:karta|/d:adresPCI] [/u]',13,10,'$'
+m_eeprom db 13,10,'Blad: nieczytelny EEPROM karty.',13,10,'$'
+m_cfg   db 13,10,'Blad: karta nie przyjela konfiguracji (bus mastering?).',13,10,'$'
+m_link  db 13,10,'Lacze$'
+align 2
+mediatab dw 0,0
+pcitab: dw 8086h,1229h,0,n1229, 8086h,1209h,0,n1209, 8086h,1030h,0,n1030, 8086h,1029h,0,n1229
+        dw 8086h,1031h,0,nich, 8086h,1032h,0,nich, 8086h,1033h,0,nich, 8086h,1034h,0,nich
+        dw 8086h,1038h,0,nich, 8086h,1039h,0,nich, 8086h,103Ah,0,nich, 8086h,103Bh,0,nich
+        dw 8086h,103Ch,0,nich, 8086h,103Dh,0,nich, 8086h,103Eh,0,nich, 8086h,2449h,0,nich
+        dw 8086h,2459h,0,nich, 8086h,245Dh,0,nich, 0
+n1229   db 'PRO/100 (82557/82558/82559)$'
+n1209   db '82559ER$'
+n1030   db 'InBusiness 10/100 (82559)$'
+nich    db 'PRO/100 VE/VM (ICH)$'
+init_end:

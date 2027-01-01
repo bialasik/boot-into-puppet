@@ -1,0 +1,18 @@
+Begin3
+Title:          HIMEMX
+Version:        3.39
+Entered-Date:   2025-09-26
+Description:    HimemX is a XMS memory manager derived from FreeDOS Himem.
+Summary:        HimemX is a XMS memory manager derived from FreeDOS Himem.
+Keywords:       XMS, himem, memory manager
+Author:         Andreas "Japheth" Grech, Tom Ehlert, Till Gerken
+Maintained-By:  Mercury Thirteen (mercury0x0d@protonmail.com)
+Primary-Site:   https://github.com/Baron-von-Riedesel/HimemX
+Alternate-Site: https://github.com/FDOS/himemX
+Original-Site:  http://himemx.sourceforge.net/
+Platforms:      DOS, FreeDOS
+Copying-Policy: General Public License, Artistic license and Public Domain
+Modified-Date:  2025-10-09.6
+Changes:        * updated to v3.39|* removed outdated LSM metadata change
+                information
+End

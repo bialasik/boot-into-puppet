@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "puppet": {
+      "command": "python3",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/remote/mcp_server.py"]
+    }
+  }
+}

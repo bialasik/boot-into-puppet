@@ -1,0 +1,16 @@
+Begin3
+Title:          Crynwr
+Version:        2006-09-02c
+Entered-Date:   2021-12-30
+Description:    Collection of free packet drivers
+Summary:        A collection of free packet drivers from Crynwr Software.
+Keywords:       packet
+Author:         Crynwr
+Primary-Site:   http://crynwr.com
+Platforms:      DOS
+Copying-Policy: Open source
+Modified-Date:  2025-04-09.8
+Changes:        * NLS: English typo corrections and Swedish translation
+                update|* Metadata updated for modified-date and LFN
+                requirements|* improved repository INDEX.md
+End
