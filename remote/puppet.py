@@ -1,6 +1,6 @@
 """Klient zdalnego sterowania komputerem z DOS-em (agent PUPPET.COM). Tylko biblioteka standardowa.
 Protokol: PROTOKOL.md obok. Z wiersza polecen: python3 remote/puppet.py --help"""
-import os, re, socket, struct, subprocess, sys, time, zlib
+import os, re, secrets, socket, struct, subprocess, sys, time, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, CP = 19930, "cp437"
 HELLO, PEEK, POKE, PORT_IO, KEYS, SCAN, STAT, INDEX, BOOT, CANCEL, INTR = range(11)
@@ -37,6 +37,15 @@ def load_key(path=None):
     path = path or os.environ.get("PUPPET_KEY", ROOT + "/klucz.txt")
     try: return bytes.fromhex(open(path).read().split()[0])
     except FileNotFoundError: raise Error(f"Brak klucza {path}. Tworzy go polecenie make przy budowaniu dyskietki.")
+NOKEY = b"TU-WPISZ-32-CYFRY-SZESNASTKOWE--"
+def set_key(img, path=None):
+    """Wpisuje klucz do obrazu dyskietki z wydania; gdy klucza jeszcze nie ma, tworzy go. Zwraca sciezke klucza."""
+    path = path or os.environ.get("PUPPET_KEY", ROOT + "/klucz.txt"); d = open(img, "rb").read()
+    if d.count(NOKEY) != 1: raise Error(f"{img}: to nie jest obraz bez klucza (moze klucz jest juz wpisany).")
+    if not os.path.exists(path):
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f: f.write(secrets.token_hex(16) + "\n")
+    with open(img, "r+b") as f: f.seek(d.index(NOKEY)); f.write(load_key(path).hex().encode())
+    return path
 def pack(key, op, session, seq, data=b"", status=0):
     body = struct.pack("<IIBBH", session, seq, op, status, len(data)) + data
     return b"PUP1" + chaskey(key, body)[:8] + body
@@ -389,10 +398,11 @@ def main():
     p = argparse.ArgumentParser(description="Zdalne sterowanie komputerem z dyskietka PUPPET"); p.add_argument("--host", help="adres IP (domyslnie: szukaj w sieci)"); p.add_argument("--port", type=int)
     q = p.add_subparsers(dest="c", required=True)
     for n, h, *a in (("szukaj", "agenci w sieci lokalnej"), ("info", "co to za komputer"), ("ekran", "zawartosc ekranu"), ("zrzut", "ekran graficzny do pliku PNG", "plik"), ("klawisze", "np. 'dir<ENTER>'", "tekst"),
-        ("run", "uruchom polecenie DOS", "polecenie"), ("dir", "lista plikow", "wzorzec"), ("pobierz", "plik z DOS-u na Maca", "zrodlo", "cel"), ("wyslij", "plik z Maca do DOS-u", "zrodlo", "cel"), ("restart", "restart komputera")):
+        ("run", "uruchom polecenie DOS", "polecenie"), ("dir", "lista plikow", "wzorzec"), ("pobierz", "plik z DOS-u na Maca", "zrodlo", "cel"), ("wyslij", "plik z Maca do DOS-u", "zrodlo", "cel"), ("restart", "restart komputera"), ("klucz", "wpisz klucz do pobranego obrazu dyskietki", "obraz")):
         x = q.add_parser(n, help=h); [x.add_argument(i) for i in a]
     a = p.parse_args()
     try:
+        if a.c == "klucz": print(f"Klucz z {set_key(a.obraz)} jest w obrazie {a.obraz}."); return
         if a.c == "szukaj":
             f = discover(load_key()); print("\n".join(f"{ip}  {i.mac}" for ip, i in f.items()) or "Nikt nie odpowiada."); return
         g = Agent(a.host, a.port); g.connect()
@@ -405,5 +415,5 @@ def main():
         elif a.c == "pobierz": b = g.read(a.zrodlo); open(a.cel, "wb").write(b); print(len(b), "bajtow")
         elif a.c == "wyslij": b = open(a.zrodlo, "rb").read(); g.write(a.cel, b); print(len(b), "bajtow")
         elif a.c == "restart": print("wstal" if g.reboot(wait=90) else "nie odpowiada po restarcie")
-    except Error as e: sys.exit(str(e))
+    except (Error, OSError) as e: sys.exit(str(e))
 if __name__ == "__main__": main()

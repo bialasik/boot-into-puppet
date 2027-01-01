@@ -6,7 +6,7 @@ Dyskietka 1,44 MB z FreeDOS, która sama wykrywa kartę sieciową (PCI, EISA, IS
 
 ## Nagranie dyskietki na Macu
 
-Gotowy obraz to `build/puppet.img`.
+Gotowy obraz to `build/puppet.img`. Można też pobrać `boot-into-puppet.img` z [wydania na GitHubie](../../releases/latest). Nie ma w nim klucza, więc żeby działało zdalne sterowanie, najpierw go wpisz: `python3 remote/puppet.py klucz boot-into-puppet.img`.
 
 1. Włóż dyskietkę do stacji USB i znajdź jej numer: `diskutil list` (dysk o rozmiarze 1.5 MB).
 2. Odmontuj ją: `diskutil unmountDisk /dev/diskN`
@@ -63,6 +63,8 @@ python3 remote/puppet.py --host 192.168.1.50 info   # z podanym adresem
 Opis techniczny: [remote/PROTOKOL.md](remote/PROTOKOL.md).
 
 ## Budowanie
+
+GitHub sam buduje obraz po każdym pushu i uruchamia go w QEMU. Wypchnięcie tagu, np. `v0.1.0`, tworzy wydanie. Na własnym komputerze:
 
 Potrzebne: `nasm`, `mtools`, Python 3.
 

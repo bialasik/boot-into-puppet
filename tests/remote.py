@@ -120,6 +120,11 @@ def szukaj(v, g):
     stare = puppet._interfaces; puppet._interfaces = lambda: [("lo0", "127.0.0.1", "127.0.0.1")]
     try: f = puppet.discover(g.key, 1.5, g.port); sprawdz(list(f) == ["127.0.0.1"] and f["127.0.0.1"].ip == "10.0.2.15", f); sprawdz(puppet.discover(bytes(16), 0.8, g.port) == {}, "zly klucz")
     finally: puppet._interfaces = stare
+def bezklucza(v, g):
+    """Obraz z wydania: siec dziala, a agent sie nie wlacza, dopoki nikt nie wpisze klucza."""
+    sprawdz(v.wait("Siec dziala", "Brak klucza", "A:\\>", t=60), "start")
+    for k in (bytes(16), g.key): blad(lambda: puppet.Agent(g.host, g.port, k).connect(1), puppet.Offline)
+    sprawdz(edge.ping(v, "10.0.2.2"), "ping")
 def mcp(v, g):
     """Caly serwer MCP jako osobny proces, tak jak uruchamia go Claude."""
     p = subprocess.Popen([sys.executable, floppy.ROOT + "/remote/mcp_server.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, PUPPET_HOST=g.host, PUPPET_PORT=str(g.port))); n = 0
@@ -137,15 +142,15 @@ def mcp(v, g):
     finally: p.stdin.close(); p.wait(5)
 KARTY = "rtl8139 ne2k_pci pcnet tulip i82559c e1000 +e1000-82544gc e1000-82543gc ne2k_isa,irq=9,iobase=0x300 3c590 3c595 3c515 epro10p".split()
 CASES = [f"podstawy:{k}" for k in KARTY] + [f"rownolegle:{k}" for k in ("rtl8139", "ne2k_pci", "pcnet", "i82559c", "3c595", "e1000", "epro10p", "tulip")] + \
-    [f"{n}:rtl8139" for n in ("klawisze", "ftp", "grafika", "bezpieczenstwo", "siec", "zawieszony", "czeka", "gubienie", "mcp", "szukaj")] + ["gubienie:3c590", "ftp:ne2k_pci", "zawieszony:3c595", "siec:e1000", "mcp:3c595", "kabel:rtl8139", "kabel:3c590", "kabel:pcnet"]
+    [f"{n}:rtl8139" for n in ("klawisze", "ftp", "grafika", "bezpieczenstwo", "siec", "zawieszony", "czeka", "gubienie", "mcp", "szukaj")] + ["gubienie:3c590", "ftp:ne2k_pci", "zawieszony:3c595", "siec:e1000", "bezklucza:rtl8139", "mcp:3c595", "kabel:rtl8139", "kabel:3c590", "kabel:pcnet"]
 def run(c):
     n, _, k = c.partition(":"); k = k or "rtl8139"; t = time.time(); p = edge.freeport(); net = edge.NET(k.lstrip("+"), f",hostfwd=udp:127.0.0.1:{p}-:19930")
     if n == "kabel":
         o = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); o.bind(("127.0.0.1", 0)); net = (*edge.cable(p, o.getsockname()[1]), "-device", k + ",netdev=n")
-    v = edge.VM("z-" + "".join(x if x.isalnum() else "_" for x in c), *net)
+    v = edge.VM("z-" + "".join(x if x.isalnum() else "_" for x in c), *net, obraz="boot-into-puppet.img" if n == "bezklucza" else "puppet.img")
     try:
         if n == "kabel": v.kabel, v.pv = o, p
-        else: sprawdz(v.wait("Siec dziala", "A:\\>", t=60), "start")
+        elif n != "bezklucza": sprawdz(v.wait("Siec dziala", "A:\\>", t=60), "start")
         globals()[n](v, puppet.Agent("127.0.0.1", p)); return c, None, time.time() - t, ""
     except Exception as e: return c, "".join(traceback.format_exception(e, limit=-3))[-900:], time.time() - t, v.screen()[-900:]
     finally: v.close()

@@ -1,5 +1,7 @@
 # boot-into-puppet
 
+[![Build](../../actions/workflows/build.yml/badge.svg)](../../actions/workflows/build.yml)
+
 A single 1.44 MB boot floppy that brings an old PC onto your network and lets Claude operate it.
 
 It boots FreeDOS, finds the network card on its own, loads the right driver and gets an IP address. From there you can transfer files over FTP, or let Claude read the screen, type, run commands and copy files through an MCP server running on your modern computer.
@@ -19,6 +21,20 @@ The PC needs a 386 or newer. About 4 MB of RAM is recommended; with 2 MB it work
 
 ## Quick start
 
+### Ready-made image
+
+1. Download `boot-into-puppet.img` from the [latest release](../../releases/latest).
+2. For remote control, clone this repository and put your own key into the image. Skip this if you only need the network and FTP.
+
+   ```
+   python3 remote/puppet.py klucz boot-into-puppet.img
+   ```
+
+   This creates `klucz.txt` if you do not have a key yet. The released image has none, so remote control stays off until you add it.
+3. Write the image to a floppy as described below.
+
+### Build it yourself
+
 You need `nasm`, `mtools` and Python 3. On macOS: `brew install nasm mtools`.
 
 ```
@@ -27,7 +43,9 @@ make
 
 This creates `build/puppet.img` and a random key in `klucz.txt`, which is also written to the floppy.
 
-To write the image to a real floppy on macOS:
+### Write the floppy
+
+On macOS, with the name of your image file:
 
 ```
 diskutil list                        # find the floppy drive, about 1.5 MB
@@ -130,6 +148,8 @@ python3 tests/disk.py qemu:rtl8139 box:3c905b  # chosen cards
 python3 tests/edge.py                          # no card, two cards, little RAM, FTP, no DHCP
 python3 tests/remote.py                        # remote control
 ```
+
+GitHub Actions builds the image on every push and boots it in QEMU on a selection of cards. Pushing a tag such as `v0.1.0` publishes a release.
 
 ## Licences
 

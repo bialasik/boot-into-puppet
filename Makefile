@@ -1,6 +1,7 @@
 DRIVERS := C90XPKT C59XPKT E100P E1000P
 TESTY := build/SCRDUMP.COM build/PNPOFF.COM build/BMOFF.COM build/EISASIG.COM build/IRQ9.COM build/GFX.COM
-all: $(DRIVERS:%=build/%.COM) build/NETDET.COM build/PUPPET.COM build/puppet.img $(TESTY)
+PROGS := $(DRIVERS:%=build/%.COM) build/NETDET.COM build/PUPPET.COM
+all: $(PROGS) build/puppet.img $(TESTY)
 COMMON := src/pkt/core.inc src/pkt/load.inc src/pkt/pci.inc src/pkt/mii.inc src/pkt/util.inc
 EL3 := src/pkt/el3.inc src/pkt/el3init.inc
 build/C90XPKT.COM: src/pkt/c90x.asm $(COMMON) $(EL3)
@@ -20,7 +21,13 @@ build/IRQ9.COM: tests/irq9.asm
 build/GFX.COM: tests/gfx.asm
 clean:
 	rm -rf build
-.PHONY: all clean
+.PHONY: all clean release testy
 
-build/puppet.img: $(DRIVERS:%=build/%.COM) build/NETDET.COM build/PUPPET.COM $(shell find disk vendor -type f ! -name '.*' ! -path '*/doc/*' ! -name '*.md' ! -name '*&*') tools/mkimage.py
+SKLAD := $(shell find disk vendor -type f ! -name '.*' ! -path '*/doc/*' ! -name '*.md' ! -name '*&*') tools/mkimage.py
+build/puppet.img: $(PROGS) $(SKLAD)
 	python3 tools/mkimage.py
+# obraz do wydania, bez klucza
+release: build/boot-into-puppet.img
+build/boot-into-puppet.img: $(PROGS) $(SKLAD)
+	python3 tools/mkimage.py $@ --bez-klucza
+testy: $(TESTY)

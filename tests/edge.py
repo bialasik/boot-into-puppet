@@ -35,8 +35,8 @@ class Ftp(socketserver.StreamRequestHandler):
 
 KEYS = {" ": "spc", ".": "dot", "\\": "backslash", ":": "shift-semicolon", "-": "minus", "\n": "ret", "/": "slash", ">": "shift-dot"}
 class VM:
-    def __init__(s, name, *dev, mem=16, ro=False, machine="pc"):
-        s.img = f"{TMP}/{name}.img"; s.scr = f"{TMP}/{name}.scr"; shutil.copyfile(floppy.ROOT + "/build/puppet.img", s.img)
+    def __init__(s, name, *dev, mem=16, ro=False, machine="pc", obraz="puppet.img"):
+        s.img = f"{TMP}/{name}.img"; s.scr = f"{TMP}/{name}.scr"; shutil.copyfile(floppy.ROOT + "/build/" + obraz, s.img)
         s.p = subprocess.Popen([*emu.qemucmd(" ".join(dev)), "-M", machine, "-m", str(mem), "-display", "none", "-boot", "a", "-monitor", "stdio", "-nic", "none",
             "-drive", f"file={s.img},format=raw,if=floppy" + (",readonly=on" if ro else ""), *dev], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     def mon(s, c): s.p.stdin.write((c + "\n").encode()); s.p.stdin.flush()

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Buduje dyskietke 1,44 MB: build/puppet.img (albo sciezka z pierwszego argumentu)."""
+"""Buduje dyskietke 1,44 MB: build/puppet.img (albo sciezka z pierwszego argumentu).
+--bez-klucza: obraz do publikacji, z miejscem na klucz zamiast klucza (wpisuje go: remote/puppet.py klucz OBRAZ)."""
 import os, secrets, shutil, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENDOR = ROOT + "/vendor"  # FreeDOS, mTCP i gotowe sterowniki, zob. vendor/README.md
@@ -15,6 +16,7 @@ FILES = {  # miejsce na dyskietce: zrodlo
 KEEP = "FDISK.EXE FORMAT.EXE SYS.COM MEM.EXE FC.EXE ATTRIB.COM MORE.EXE XCOPY.EXE".split()  # z dyskietki FreeDOS
 
 KEY = os.environ.get("PUPPET_KEY", ROOT + "/klucz.txt")  # wspolny dla dyskietki i serwera na Macu, poza repozytorium
+NOKEY = "TU-WPISZ-32-CYFRY-SZESNASTKOWE--"  # tyle znakow co klucz, agent uznaje to za brak klucza; ten sam tekst jest w remote/puppet.py
 def key():
     if not os.path.exists(KEY):
         with open(os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f: f.write(secrets.token_hex(16) + "\n")
@@ -26,7 +28,7 @@ def m(img, cmd, *a, **k):
 def put(img, name, data):
     m(img, "mcopy", "-o", "-", "::" + name, input=data)
 
-def build(img, extra={}):
+def build(img, extra={}, nokey=False):
     get = lambda n: m(BASE, "mtype", "::" + n)
     dos = {"DOS/" + n: get("FREEDOS/BIN/" + n) for n in KEEP} | {"COMMAND.COM": get("FREEDOS/BIN/COMMAND.COM")}
     shutil.copyfile(BASE, img)
@@ -39,11 +41,11 @@ def build(img, extra={}):
             if n.startswith("."): continue
             p = os.path.join(base, n)
             put(img, os.path.relpath(p, ROOT + "/disk"), open(p, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-    put(img, "NET/KLUCZ.TXT", (key() + "\r\n").encode())
+    put(img, "NET/KLUCZ.TXT", ((NOKEY if nokey else key()) + "\r\n").encode())
     for n, src in FILES.items(): put(img, n, open(src, "rb").read())
     for n, data in extra.items(): put(img, n, data)
 
 if __name__ == "__main__":
-    img = sys.argv[1] if len(sys.argv) > 1 else B + "puppet.img"
-    build(img)
+    a = [x for x in sys.argv[1:] if x != "--bez-klucza"]; img = a[0] if a else B + "puppet.img"
+    build(img, nokey="--bez-klucza" in sys.argv)
     print(img, m(img, "mdir", "::").decode().strip().splitlines()[-1].strip())
