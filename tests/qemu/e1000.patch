@@ -4,7 +4,7 @@
      bool mit_timer_on;         /* Mitigation timer is running. */
      bool mit_irq_level;        /* Tracks interrupt pin level. */
      uint32_t mit_ide;          /* Tracks E1000_TXD_CMD_IDE bit. */
-+    uint32_t ioaddr, mdsh, mdin, mdn; bool d43;   /* PUPPET: porty I/O i uklad 82543 */
++    uint32_t ioaddr, mdsh, mdin, mdn; bool d43;   /* PUPPET: I/O ports and the 82543 chip */
  
      QEMUTimer *flush_queue_timer;
  
@@ -14,7 +14,7 @@
      s->mac_reg[CTRL] = val & ~E1000_CTRL_RST;
 +}
 +
-+static bool dead43(E1000State *s)   /* predkosc i dupleks MAC musza byc przepisane z PHY */
++static bool dead43(E1000State *s)   /* MAC speed and duplex must be copied from the PHY */
 +{
 +    return s->d43 && (s->mac_reg[CTRL] & 0x1b41) != 0x1a41;
  }
@@ -46,14 +46,14 @@
      },
 +};
 +
-+/* PUPPET: 82543 ma MDIO na wyprowadzeniach sterowanych przez CTRL; faza wg IEEE 802.3 22.2.4.5 */
++/* PUPPET: the 82543 has MDIO on pins driven through CTRL; phase as in IEEE 802.3 22.2.4.5 */
 +static void mdio43(E1000State *s, uint32_t old, uint32_t val)
 +{
-+    if (!(~old & val & E1000_CTRL_SWDPIN3)) return;             /* zbocze narastajace MDC */
-+    if (!(val & E1000_CTRL_SWDPIO2)) { s->mdin <<= 1; return; } /* PHY wystawia kolejny bit */
++    if (!(~old & val & E1000_CTRL_SWDPIN3)) return;             /* rising edge of MDC */
++    if (!(val & E1000_CTRL_SWDPIO2)) { s->mdin <<= 1; return; } /* the PHY outputs the next bit */
 +    bool bit = val & E1000_CTRL_SWDPIN2;
 +    if (s->mdn < 32) { s->mdn = bit ? s->mdn + 1 : 0; return; }
-+    if (s->mdn == 32 && bit) return;                            /* dluzsza preambula */
++    if (s->mdn == 32 && bit) return;                            /* longer preamble */
 +    s->mdsh = s->mdsh << 1 | bit; s->mdn++;
 +    uint32_t op = s->mdsh >> 10 & 15, phy = s->mdsh >> 5 & 31, reg = s->mdsh & 31;
 +    if (s->mdn == 46 && op == 6) {

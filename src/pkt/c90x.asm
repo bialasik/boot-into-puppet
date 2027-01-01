@@ -1,10 +1,10 @@
-; C90XPKT - packet driver dla 3Com 3C900/3C905 (Boomerang, Cyclone, Tornado; PCI)
+; C90XPKT - packet driver for the 3Com 3C900/3C905 (Boomerang, Cyclone, Tornado; PCI)
 %define DRVNAME '3Com 3C90x'
 %define DRVTYPE 0x70
-%define IOBAR 0                 ; BAR z portami I/O
-; uklad pamieci rezydentnej
+%define IOBAR 0                 ; BAR with the I/O ports
+; resident memory layout
 NRX       equ 16
-TXD       equ 0C00h             ; 16 B, deskryptor nadawczy
+TXD       equ 0C00h             ; 16 B, transmit descriptor
 RXD       equ 0C10h             ; NRX*16 B
 TXBUF     equ RXD+NRX*16
 RXBUF     equ TXBUF+1536
@@ -18,7 +18,7 @@ C_UPGO    equ 3001h
 C_DNSTALL equ 3002h
 C_DNGO    equ 3003h
 INTS      equ 0406h             ; UpComplete | TxComplete | HostError
-F_B       equ 1                 ; rewizja B lub nowsza
+F_B       equ 1                 ; revision B or newer
 
 hw_isr: mov  bp,32
 .again: mov  dx,[io]
@@ -34,16 +34,16 @@ hw_isr: mov  bp,32
         call txstatus
 .rx:    test bl,2
         jz   .r
-        inc  dword [st_ine]     ; blad magistrali: nie zapetlaj przerwan
+        inc  dword [st_ine]     ; bus error: do not loop on interrupts
         mov  ax,C_INTEN+(INTS & ~2)
         call cmd
 .r:     call rxring
         dec  bp
         jnz  .again
-.done:  mov  ax,C_ACK+0061h     ; zatrzask, RxEarly, IntRequested
+.done:  mov  ax,C_ACK+0061h     ; latch, RxEarly, IntRequested
         jmp  cmd
 
-rxring: mov  bx,[rxcur]         ; BX = deskryptor, [rxptr] = bufor
+rxring: mov  bx,[rxcur]         ; BX = descriptor, [rxptr] = buffer
         mov  eax,[bx+4]
         test ah,80h             ; UpComplete
         jz   .end
@@ -70,12 +70,12 @@ rxring: mov  bx,[rxcur]         ; BX = deskryptor, [rxptr] = bufor
         mov  ax,RXBUF
 .s:     mov  [rxcur],bx
         mov  [rxptr],ax
-        mov  ax,C_UPGO          ; karta staje na pelnym pierscieniu
+        mov  ax,C_UPGO          ; the card stops when the ring is full
         call cmd
         jmp  rxring
 .end:   ret
 
-; czeka, az karta pobierze poprzednia ramke
+; waits until the card has fetched the previous frame
 hw_txwait:
         push cx
         mov  dx,[io]
@@ -86,7 +86,7 @@ hw_txwait:
         jz   .ok
         in   al,61h
         loop .w
-        inc  dword [st_oute]    ; zawieszony nadajnik
+        inc  dword [st_oute]    ; transmitter stuck
         pushf
         cli
         mov  ax,C_DNSTALL
@@ -105,12 +105,12 @@ hw_txwait:
 .ok:    pop  cx
         ret
 
-; CX = dlugosc ramki w TXBUF
+; CX = length of the frame in TXBUF
 hw_txgo:movzx eax,cx
         mov  ebx,eax
         test byte [isb],F_B
         jz   .f
-        mov  ebx,10000000h      ; rew. B: bez zaokraglania dlugosci
+        mov  ebx,10000000h      ; rev. B: no length rounding
 .f:     mov  dword [TXD],0
         mov  [TXD+4],ebx
         or   eax,80000000h
@@ -132,7 +132,7 @@ txdphys dd 0
 rxcur   dw RXD
 rxptr   dw RXBUF
 res_end:
-        times -((res_end-$$+100h) > TXD) db 0   ; blad kompilacji, gdy kod wchodzi na bufory
+        times -((res_end-$$+100h) > TXD) db 0   ; build error when the code runs into the buffers
 
 %include "load.inc"
 %include "pci.inc"
@@ -144,7 +144,7 @@ hw_probe:
         mov  bx,[card]
         mov  al,[bx+4]
         mov  [isb],al
-        mov  ax,4               ; reset globalny bez resetu lacza
+        mov  ax,4               ; global reset without a link reset
         call cmdw
         mov  cx,5
         call delay_ms
@@ -159,7 +159,7 @@ hw_init:
         call cmdw
         mov  ax,C_STATOFF
         call cmd
-        mov  ax,C_TXTHR+7FFh    ; nadawaj dopiero cala ramke
+        mov  ax,C_TXTHR+7FFh    ; transmit only once the whole frame is there
         call cmd
         test byte [isb],F_B
         jnz  .b
@@ -168,11 +168,11 @@ hw_init:
         mov  al,1
         out  dx,al
 .b:     call link
-        ; deskryptory
+        ; descriptors
         xor  eax,eax
         mov  ax,cs
         shl  eax,4
-        mov  ebx,eax            ; EBX = adres fizyczny segmentu
+        mov  ebx,eax            ; EBX = physical address of the segment
         add  eax,TXD
         mov  [txdphys],eax
         add  eax,TXBUF-TXD
@@ -217,7 +217,7 @@ hw_start:
         mov  ax,C_TXON
         jmp  cmd
 
-; wybor zlacza -> [xcvr], wpis do InternalConfig i MediaStatus
+; connector selection -> [xcvr], written to InternalConfig and MediaStatus
 media:  mov  al,3
         call win
         mov  dx,[io]
@@ -225,10 +225,10 @@ media:  mov  al,3
         mov  [icfg],eax
         add  dx,8
         in   ax,dx
-        mov  cx,ax              ; CX = dostepne zlacza
+        mov  cx,ax              ; CX = available connectors
         mov  al,[opt_m]
         cmp  al,0FEh
-        jb   .set               ; wymuszone opcja /m
+        jb   .set               ; forced with /m
         mov  bx,.autob
         test byte [isb],F_B
         jnz  .t
@@ -240,14 +240,14 @@ media:  mov  al,3
         add  bx,2
         cmp  byte [bx],0
         jne  .t
-        mov  eax,[icfg]         ; nic nie pasuje: ustawienie z EEPROM
+        mov  eax,[icfg]         ; nothing fits: setting from EEPROM
         shr  eax,20
         and  al,0Fh
 .set:   jmp  setxcvr
 .auto   db 40h,6, 02h,4, 04h,5, 08h,0, 20h,1, 10h,3, 0    ; 3C900/3C905
-.autob  db 02h,8, 04h,5, 08h,0, 20h,1, 10h,3, 40h,6, 0    ; rew. B i C
+.autob  db 02h,8, 04h,5, 08h,0, 20h,1, 10h,3, 40h,6, 0    ; rev. B and C
 
-; stan lacza i dupleks wg autonegocjacji
+; link state and duplex from autonegotiation
 link:   call prmedia
         mov  al,[xcvr]
         cmp  al,6
@@ -256,7 +256,7 @@ link:   call prmedia
         je   miilink
         cmp  al,0
         jne  .r
-        mov  al,4               ; 10BASE-T bez PHY: bit linkDetect
+        mov  al,4               ; 10BASE-T without a PHY: linkDetect bit
         call win
         mov  cx,100
         call delay_ms
@@ -267,7 +267,7 @@ link:   call prmedia
         jz   miilink.down
 .r:     ret
 rxdphys dd 0
-m_help  db 'Uzycie: C90XPKT [0x60] [/m:auto|tp|aui|bnc|mii|nway|fx] [/n:karta|/d:adresPCI] [/u]',13,10,'$'
+m_help  db 'Usage: C90XPKT [0x60] [/m:auto|tp|aui|bnc|mii|nway|fx] [/n:card|/d:PCIaddr] [/u]',13,10,'$'
 align 2
 pcitab: dw 10B7h,9000h,0,n9000, 10B7h,9001h,0,n9001, 10B7h,9050h,0,n9050, 10B7h,9051h,0,n9051
         dw 10B7h,9004h,1,n9004, 10B7h,9005h,1,n9005, 10B7h,9006h,1,n9006, 10B7h,900Ah,1,n900a

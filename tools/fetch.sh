@@ -1,14 +1,14 @@
 #!/bin/bash
-# Odtwarza vendor/ (FreeDOS, mTCP, gotowe sterowniki) z oryginalnych archiwow i sprawdza ich sumy SHA-256.
-# Do zwyklego budowania niepotrzebny: te pliki sa w repozytorium.
+# Recreates vendor/ (FreeDOS, mTCP, prebuilt drivers) from the original archives and checks their SHA-256 sums.
+# Not needed for a normal build: the files are in the repository.
 set -euo pipefail
-C="${1:-$(cd "$(dirname "$0")/.." && pwd)/vendor}"   # inny katalog: fetch.sh SCIEZKA
+C="${1:-$(cd "$(dirname "$0")/.." && pwd)/vendor}"   # another directory: fetch.sh PATH
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 FD=https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files
 mkdir -p "$C/dos" "$C/drivers" "$C/mtcp"
-get() { # nazwa url sha256
+get() { # name url sha256
     curl -fsSL --retry 2 -m 300 -o "$T/$1.zip" "$2"
-    echo "$3  $T/$1.zip" | shasum -a 256 -c - >/dev/null || { echo "Zla suma kontrolna: $2" >&2; return 1; }
+    echo "$3  $T/$1.zip" | shasum -a 256 -c - >/dev/null || { echo "Wrong checksum: $2" >&2; return 1; }
     mkdir "$T/$1"; unzip -qo "$T/$1.zip" -d "$T/$1"; echo "ok  $1"
 }
 get fdfloppy  $FD/distributions/1.4/FD14-FloppyEdition.zip 45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15a4c9ec4bbaefc5a & P="$!"
@@ -21,6 +21,6 @@ get mtcp      https://www.brutman.com/mTCP/download/mTCP_2026-12-23_upx.zip c067
 for p in $P; do wait "$p"; done
 cp "$T/fdfloppy/144m/x86BOOT.img" "$T/himemx/BIN/HimemX.exe" "$T/rdisk/BIN/RDISK.COM" "$C/dos/"
 cp "$T"/crynwr/DRIVERS/CRYNWR/*.COM "$T/e1000pkt/DRIVERS/E1000PKT/E1000PKT.COM" "$C/drivers/"
-cp "$T/3c509/3C509.COM" "$C/drivers/3C509116.COM"   # v11.6: wersja z pakietu FreeDOS nie dziala z 3C509B
+cp "$T/3c509/3C509.COM" "$C/drivers/3C509116.COM"   # v11.6: the version from the FreeDOS package does not work with the 3C509B
 cp "$T"/mtcp/*.exe "$C/mtcp/"
-echo "Skladniki sa w $C"
+echo "The components are in $C"

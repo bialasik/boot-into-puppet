@@ -1,4 +1,4 @@
-; Ladowanie, odswiezanie adresu i usuwanie agenta
+; Loading, refreshing the address and removing the agent
 init:   cld
         mov  si,81h
 .arg:   lodsb
@@ -23,14 +23,12 @@ init:   cld
         mov  cx,9
         repe cmpsb
         jne  nodrv
-        mov  cx,6                       ; zaraz za podpisem sterownika jest nasz
+        mov  cx,6                       ; ours comes right after the driver's signature
         repe cmpsb
         je   present
         cmp  byte [unl],0
         jne  notin
-; --- pierwsze ladowanie ---
-        call getkey
-        jc   nokey
+; --- first load ---
         call getip
         jc   noip
         mov  [myip],eax
@@ -80,10 +78,10 @@ init:   cld
 .h:     lodsw
         cmp  ax,-1
         je   .hd
-        mov  di,ax                      ; DI = adres wektora
+        mov  di,ax                      ; DI = vector address
         lodsw
-        mov  bx,ax                      ; BX = gdzie zapamietac stary
-        lodsw                           ; AX = nowa procedura
+        mov  bx,ax                      ; BX = where to save the old one
+        lodsw                           ; AX = new routine
         or   di,di
         jz   .h
         mov  ecx,[es:di]
@@ -111,7 +109,7 @@ init:   cld
         mov  ax,3100h
         int  21h
 
-; --- agent juz dziala, ES = jego segment ---
+; --- the agent is already running, ES = its segment ---
 present: cmp byte [unl],0
         jne  unload
         push es
@@ -129,7 +127,7 @@ present: cmp byte [unl],0
 unload: xor  ax,ax
         mov  fs,ax
         mov  bx,es
-        mov  si,hooks                   ; czy nikt nie podpial sie po nas
+        mov  si,hooks                   ; has anybody hooked in after us?
         mov  al,[es:nicirq]
         cmp  al,-1
         je   .c
@@ -187,8 +185,6 @@ nodrv:  mov  dx,m_nodrv
         jmp  short fail
 notin:  mov  dx,m_notin
         jmp  exit0
-nokey:  mov  dx,m_nokey
-        jmp  short fail
 noip:   mov  dx,m_noip
         jmp  short fail
 noacc:  mov  dx,m_noacc
@@ -203,7 +199,7 @@ fail:   push cs
 puts:   mov  ah,9
         int  21h
         ret
-putip:  mov  cx,4                       ; EAX = adres w kolejnosci sieciowej
+putip:  mov  cx,4                       ; EAX = address in network order
 .l:     push eax
         push cx
         xor  ah,ah
@@ -257,7 +253,7 @@ access: push cs
         pop  ds
         ret
 
-; DI = 'NAZWA=',0 -> ES:SI = wartosc (CF=1: brak)
+; DI = 'NAME=',0 -> ES:SI = value (CF=1: none)
 getenv: mov  es,[2Ch]
         xor  si,si
 .v:     cmp  byte [es:si],0
@@ -283,7 +279,7 @@ getenv: mov  es,[2Ch]
 .no:    stc
         ret
 
-; DS:DX = nazwa -> plik w fil (zakonczony zerem), CF=1: blad
+; DS:DX = name -> file in fil (zero terminated), CF=1: error
 load:   mov  ax,3D00h
         int  21h
         jc   .r
@@ -301,86 +297,7 @@ load:   mov  ax,3D00h
         mov  byte [fil+si],0
 .r:     ret
 
-; klucz: 32 cyfry szesnastkowe w KLUCZ.TXT obok programu
-getkey: mov  es,[2Ch]
-        xor  di,di
-        xor  al,al
-.z:     mov  cx,-1
-        repne scasb
-        cmp  [es:di],al
-        jne  .z
-        lea  si,[di+3]                  ; za podwojnym zerem i licznikiem: pelna nazwa programu
-        mov  di,nam
-        mov  bx,di
-.c:     mov  al,[es:si]
-        inc  si
-        mov  [di],al
-        inc  di
-        cmp  al,'\'
-        jne  .n
-        mov  bx,di
-.n:     or   al,al
-        jnz  .c
-        push cs
-        pop  es
-        mov  di,bx
-        mov  si,m_kfile
-        mov  cx,10
-        rep  movsb
-        mov  dx,nam
-        call load
-        jc   .r
-        mov  si,fil
-        mov  di,key
-        mov  cx,16
-.b:     call hexd
-        jc   .r
-        mov  ah,al
-        shl  ah,4
-        call hexd
-        jc   .r
-        or   al,ah
-        stosb
-        loop .b
-        mov  si,key
-        mov  di,key1
-        call .dbl
-        mov  si,key1
-        mov  di,key2
-        call .dbl
-        clc
-.r:     ret
-.dbl:   mov  eax,[si]
-        mov  ebx,[si+4]
-        mov  ecx,[si+8]
-        mov  edx,[si+12]
-        shl  eax,1
-        rcl  ebx,1
-        rcl  ecx,1
-        rcl  edx,1
-        jnc  .nx
-        xor  al,87h
-.nx:    mov  [di],eax
-        mov  [di+4],ebx
-        mov  [di+8],ecx
-        mov  [di+12],edx
-        ret
-hexd:   lodsb
-        sub  al,'0'
-        cmp  al,9
-        jbe  .ok
-        add  al,'0'
-        or   al,20h
-        sub  al,'a'
-        cmp  al,5
-        ja   .bad
-        add  al,10
-.ok:    clc
-        ret
-.bad:   stc
-        ret
-
-; EAX = adres z wiersza IPADDR pliku konfiguracji mTCP
+; EAX = address from the IPADDR line of the mTCP configuration file
 getip:  mov  di,m_cfg
         call getenv
         jc   .r
@@ -401,7 +318,7 @@ getip:  mov  di,m_cfg
         or   al,al
         jz   .val
         mov  ah,[bx]
-        and  ah,0DFh                    ; duze litery
+        and  ah,0DFh                    ; upper case
         cmp  al,ah
         jne  .next
         inc  di
@@ -446,46 +363,47 @@ getip:  mov  di,m_cfg
 .bad:   stc
 .r:     ret
 
-; losowy numer sesji: zegar i licznik przepuszczone przez podpis z kluczem
+; session number, different after every load: date, time, clock and the 8254 counter
 rnd:    mov  ah,2
         int  1Ah
-        mov  [fil],cx
-        mov  [fil+2],dx
+        push cx
+        push dx
         mov  ah,4
         int  1Ah
-        mov  [fil+4],cx
-        mov  [fil+6],dx
-        xor  ax,ax
-        mov  es,ax
-        mov  eax,[es:46Ch]
-        mov  [fil+8],eax
+        push cx
+        push dx
+        pop  eax
+        pop  ebx
+        imul eax,eax,9E3779B1h
+        add  eax,ebx
+        imul eax,eax,9E3779B1h
+        xor  bx,bx
+        mov  es,bx
+        add  eax,[es:46Ch]
+        mov  ebx,eax
         xor  al,al
         out  43h,al
         in   al,40h
         mov  ah,al
         in   al,40h
-        mov  [fil+12],ax
-        push cs
-        pop  es
-        mov  si,fil
-        mov  cx,14
-        call mac
-        mov  eax,[tag]
+        movzx eax,ax
+        add  eax,ebx
+        imul eax,eax,9E3779B1h
         mov  [session],eax
         ret
 
-; IRQ karty: wektor wskazujacy do bloku pamieci, w ktorym lezy sterownik
+; the card's IRQ: a vector pointing into the memory block that holds the driver
 findirq:
         mov  ax,[old60]
         shr  ax,4
         add  ax,[old60+2]
-        mov  dx,ax                      ; DX = akapit sterownika
+        mov  dx,ax                      ; DX = the driver's paragraph
         mov  ah,52h
         int  21h
         mov  ax,[es:bx-2]
 .m:     mov  es,ax
         inc  ax
-        mov  bx,ax                      ; BX..CX = blok
+        mov  bx,ax                      ; BX..CX = block
         mov  cx,ax
         add  cx,[es:3]
         cmp  dx,bx
@@ -495,7 +413,7 @@ findirq:
         cmp  byte [es:0],'M'
         mov  ax,cx
         je   .m
-.same:  mov  bx,[old60+2]               ; poza lista blokow (np. UMB): ten sam segment
+.same:  mov  bx,[old60+2]               ; outside the block list (e.g. UMB): the same segment
         mov  cx,bx
         add  cx,1000h
 .got:   xor  ax,ax
@@ -516,7 +434,7 @@ findirq:
         mov  [nicirq],ah
         mov  [hooks.irq],di
 .r:     ret
-irqvec: xor  bp,bp                      ; AL = IRQ -> DI = adres wektora (0-7: INT 08h, 8-15: INT 70h)
+irqvec: xor  bp,bp                      ; AL = IRQ -> DI = vector address (0-7: INT 08h, 8-15: INT 70h)
         cmp  al,8
         jb   .lo
         mov  bp,60h*4
@@ -526,7 +444,7 @@ irqvec: xor  bp,bp                      ; AL = IRQ -> DI = adres wektora (0-7: I
         ret
 irqs    db 3,4,5,7,10,11,12,15,2,9,14,6,-1
 
-hooks:                                  ; adres wektora, gdzie stary, nowa procedura
+hooks:                                  ; vector address, where the old one is, new routine
 .irq    dw 0,oldirq,irqh
         dw 08h*4,old08,i08
         dw 13h*4,old13,i13
@@ -537,24 +455,22 @@ unl     db 0
 t_ip    db 08h,00h
 t_arp   db 08h,06h
 m_sig   db 'PKT DRVR',0,'PUPPET'
-m_kfile db 'KLUCZ.TXT',0
 m_cfg   db 'MTCPCFG=',0
 m_tmp   db 'TMP=',0
 m_ipad  db 'IPADDR',0
-m_ok    db 'Zdalne sterowanie wlaczone: $'
-m_port  db ', port UDP 19930.',13,10,'$'
-m_noirq db '(Nie znalazlem przerwania karty, odpowiedzi beda wolniejsze.)'
+m_ok    db 'Remote control is on: $'
+m_port  db ', UDP port 19930.',13,10,'$'
+m_noirq db '(Card interrupt not found, replies will be slower.)'
 m_crlf  db 13,10,'$'
-m_upd   db 'Zdalne sterowanie: nowy adres $'
-m_gone  db 'Zdalne sterowanie wylaczone.',13,10,'$'
-m_notin db 'Zdalne sterowanie nie jest wlaczone.',13,10,'$'
-m_busy  db 'Nie moge sie usunac: inny program rezydentny dziala po mnie.',13,10,'$'
-m_nodrv db 'Brak packet drivera pod INT 60h. Wpisz SIEC.',13,10,'$'
-m_nokey db 'Brak klucza: plik KLUCZ.TXT obok programu (32 cyfry szesnastkowe).',13,10,'$'
-m_noip  db 'Brak adresu IP w pliku z %MTCPCFG%.',13,10,'$'
-m_noacc db 'Sterownik nie oddal pakietow IP albo ARP.',13,10,'$'
-m_use   db 'PUPPET     wlacza zdalne sterowanie albo odswieza jego adres IP',13,10
-        db 'PUPPET /u  wylacza',13,10,'$'
+m_upd   db 'Remote control: new address $'
+m_gone  db 'Remote control is off.',13,10,'$'
+m_notin db 'Remote control is not on.',13,10,'$'
+m_busy  db 'Cannot unload: another resident program was loaded after this one.',13,10,'$'
+m_nodrv db 'No packet driver at INT 60h. Type NETUP.',13,10,'$'
+m_noip  db 'No IP address in the %MTCPCFG% file.',13,10,'$'
+m_noacc db 'The driver would not hand over IP or ARP packets.',13,10,'$'
+m_use   db 'PUPPET     turns remote control on or refreshes its IP address',13,10
+        db 'PUPPET /u  turns it off',13,10,'$'
 FILMAX  equ 4000
-nam     equ $                           ; robocze, tylko przy ladowaniu
+nam     equ $                           ; scratch space, used only while loading
 fil     equ $+132

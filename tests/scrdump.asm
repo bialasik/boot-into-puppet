@@ -1,4 +1,4 @@
-; SCRDUMP - zapisuje ekran tekstowy do A:\SCR.TXT (tylko do testow)
+; SCRDUMP - writes the text screen to A:\SCR.TXT (for tests only)
 bits 16
 org 100h
         cld

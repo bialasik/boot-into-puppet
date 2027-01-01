@@ -1,6 +1,6 @@
-"""Klient zdalnego sterowania komputerem z DOS-em (agent PUPPET.COM). Tylko biblioteka standardowa.
-Protokol: PROTOKOL.md obok. Z wiersza polecen: python3 remote/puppet.py --help"""
-import os, re, secrets, socket, struct, subprocess, sys, time, zlib
+"""Remote control client for a DOS computer (agent: PUPPET.COM). Standard library only.
+Protocol: PROTOCOL.md next to this file. From the command line: python3 remote/puppet.py --help"""
+import os, re, socket, struct, subprocess, sys, time, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, CP = 19930, "cp437"
 HELLO, PEEK, POKE, PORT_IO, KEYS, SCAN, STAT, INDEX, BOOT, CANCEL, INTR = range(11)
@@ -9,53 +9,14 @@ OK, PENDING, BUSY, BAD, SESSION = range(5)
 class Error(Exception): pass
 class Offline(Error): pass
 
-# ---------------------------------------------------------------- podpis Chaskey-12
-def _rot(x, n): return (x << n | x >> 32 - n) & 0xffffffff
-def _perm(a, b, c, d, rounds=12):
-    for _ in range(rounds):
-        a = a + b & 0xffffffff; b = _rot(b, 5) ^ a; a = _rot(a, 16)
-        c = c + d & 0xffffffff; d = _rot(d, 8) ^ c
-        a = a + d & 0xffffffff; d = _rot(d, 13) ^ a
-        c = c + b & 0xffffffff; b = _rot(b, 7) ^ c; c = _rot(c, 16)
-    return a, b, c, d
-def _dbl(k):
-    n = int.from_bytes(struct.pack("<4I", *k), "little") << 1
-    if n >> 128: n = n & (1 << 128) - 1 ^ 0x87
-    return struct.unpack("<4I", n.to_bytes(16, "little"))
-def chaskey(key, msg, rounds=12):
-    k = struct.unpack("<4I", key); k1 = _dbl(k); v = k
-    full = len(msg) > 0 and len(msg) % 16 == 0
-    sub = k1 if full else _dbl(k1)
-    if not full: msg += b"\1" + bytes(-(len(msg) + 1) % 16)
-    w = struct.unpack(f"<{len(msg) // 4}I", msg)
-    for i in range(0, len(w) - 4, 4): v = _perm(*(x ^ y for x, y in zip(v, w[i:i + 4])), rounds)
-    v = _perm(*(x ^ y ^ z for x, y, z in zip(v, w[-4:], sub)), rounds)
-    return struct.pack("<4I", *(x ^ y for x, y in zip(v, sub)))
-
 # ---------------------------------------------------------------- transport
-def load_key(path=None):
-    path = path or os.environ.get("PUPPET_KEY", ROOT + "/klucz.txt")
-    try: return bytes.fromhex(open(path).read().split()[0])
-    except FileNotFoundError: raise Error(f"Brak klucza {path}. Tworzy go polecenie make przy budowaniu dyskietki.")
-NOKEY = b"TU-WPISZ-32-CYFRY-SZESNASTKOWE--"
-def set_key(img, path=None):
-    """Wpisuje klucz do obrazu dyskietki z wydania; gdy klucza jeszcze nie ma, tworzy go. Zwraca sciezke klucza."""
-    path = path or os.environ.get("PUPPET_KEY", ROOT + "/klucz.txt"); d = open(img, "rb").read()
-    if d.count(NOKEY) != 1: raise Error(f"{img}: to nie jest obraz bez klucza (moze klucz jest juz wpisany).")
-    if not os.path.exists(path):
-        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f: f.write(secrets.token_hex(16) + "\n")
-    with open(img, "r+b") as f: f.seek(d.index(NOKEY)); f.write(load_key(path).hex().encode())
-    return path
-def pack(key, op, session, seq, data=b"", status=0):
-    body = struct.pack("<IIBBH", session, seq, op, status, len(data)) + data
-    return b"PUP1" + chaskey(key, body)[:8] + body
-def unpack(key, pkt):
-    if len(pkt) < 24 or pkt[:4] != b"PUP1": return None
-    ses, seq, op, st, n = struct.unpack_from("<IIBBH", pkt, 12)
-    if len(pkt) < 24 + n or chaskey(key, pkt[12:24 + n])[:8] != pkt[4:12]: return None
-    return ses, seq, op, st, pkt[24:24 + n]
+def pack(op, session, seq, data=b"", status=0): return struct.pack("<4sIIBBH", b"PUP2", session, seq, op, status, len(data)) + data
+def unpack(pkt):
+    if len(pkt) < 16 or pkt[:4] != b"PUP2": return None
+    ses, seq, op, st, n = struct.unpack_from("<IIBBH", pkt, 4)
+    return (ses, seq, op, st, pkt[16:16 + n]) if len(pkt) >= 16 + n else None
 def _interfaces():
-    """Interfejsy z adresem IPv4: [(nazwa, adres, rozgloszeniowy)]"""
+    """Interfaces with an IPv4 address: [(name, address, broadcast)]"""
     out, cur = [], None
     try: txt = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError): return []
@@ -63,10 +24,10 @@ def _interfaces():
         if m := re.match(r"(\S+?):? ", l): cur = m[1]
         elif m := re.search(r"inet (\d[\d.]+) .*broadcast (\d[\d.]+)", l): out.append((cur, m[1], m[2]))
     return out
-def discover(key, wait=1.5, port=PORT):
-    """Szuka agentow w sieci lokalnej: {adres: info}. Odpowiadaja tylko te z naszym kluczem."""
+def discover(wait=1.5, port=PORT):
+    """Looks for agents on the local network: {address: info}."""
     chal, found, socks = os.urandom(8), {}, []
-    pkt = pack(key, HELLO, 0, 0, chal)
+    pkt = pack(HELLO, 0, 0, chal)
     for _, ip, bc in _interfaces():
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try: s.bind((ip, 0)); s.setblocking(False); socks.append((s, bc))
@@ -81,7 +42,7 @@ def discover(key, wait=1.5, port=PORT):
         for s, _ in socks:
             try: d, a = s.recvfrom(2000)
             except OSError: continue
-            r = unpack(key, d)
+            r = unpack(d)
             if r and r[2] == HELLO | 0x80 and r[4][:8] == chal: found[a[0]] = Info(r[4][8:])
         time.sleep(0.02)
     for s, _ in socks: s.close()
@@ -98,22 +59,21 @@ class Regs(dict):
     __getattr__ = dict.__getitem__
 
 class Agent:
-    def __init__(s, host=None, port=None, key=None):
-        s.key = key or load_key()
+    def __init__(s, host=None, port=None):
         s.port = port or int(os.environ.get("PUPPET_PORT", PORT)); s.host = host or os.environ.get("PUPPET_HOST"); s.info = None; s.seq = 0
         s.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     def connect(s, timeout=3):
-        """Nawiazuje sesje. Bez podanego adresu szuka agenta w sieci."""
+        """Opens a session. Without an address it looks for the agent on the network."""
         if not s.host:
-            f = discover(s.key, port=s.port)
-            if not f: raise Offline("Nie znalazlem komputera z agentem w sieci lokalnej. Sprawdz, czy na jego ekranie jest „Zdalne sterowanie wlaczone”, albo podaj adres IP.")
-            if len(f) > 1: raise Error("Odpowiada kilka komputerow: " + ", ".join(f) + ". Podaj adres IP.")
+            f = discover(port=s.port)
+            if not f: raise Offline('No computer with the agent found on the local network. Check that its screen says "Remote control is on", or give its IP address.')
+            if len(f) > 1: raise Error("Several computers answer: " + ", ".join(f) + ". Give an IP address.")
             s.host = next(iter(f))
-        chal = os.urandom(8); pkt = pack(s.key, HELLO, 0, 0, chal); end = time.time() + timeout
+        chal = os.urandom(8); pkt = pack(HELLO, 0, 0, chal); end = time.time() + timeout
         while time.time() < end:
             r = s._xchg(pkt, 0.4, lambda r: r[2] == HELLO | 0x80 and r[4][:8] == chal)
             if r: s.info = Info(r[4][8:]); s.seq = s.info.lastseq; return s.info
-        raise Offline(f"{s.host} nie odpowiada na porcie UDP {s.port}.")
+        raise Offline(f"{s.host} does not answer on UDP port {s.port}.")
     def _xchg(s, pkt, t, want):
         try: s.sock.sendto(pkt, (s.host, s.port))
         except OSError as e: time.sleep(t); return None
@@ -123,34 +83,39 @@ class Agent:
             try: d, _ = s.sock.recvfrom(2000)
             except TimeoutError: return None
             except OSError: time.sleep(min(0.05, left)); continue
-            r = unpack(s.key, d)
+            r = unpack(d)
             if r and want(r): return r
     def call(s, op, data=b"", timeout=8):
-        """Jedna operacja. Numer kolejny sprawia, ze powtorzony pakiet nie wykona jej drugi raz."""
+        """One operation. Its sequence number keeps a repeated packet from executing it twice."""
         if not s.info: s.connect()
-        end = time.time() + timeout; seen = time.time(); rto = 0.15; again = False
-        s.seq += 1; pkt = pack(s.key, op, s.info.session, s.seq, data); seq = s.seq
+        end = time.time() + timeout; seen = time.time(); rto = 0.15; n = 0; busy = None   # n: how many times this packet was sent
+        s.seq += 1; pkt = pack(op, s.info.session, s.seq, data); seq = s.seq
         while time.time() < end:
-            r = s._xchg(pkt, rto, lambda r: r[2] == op | 0x80 and r[1] == seq)
+            n += 1; r = s._xchg(pkt, rto, lambda r: r[2] == op | 0x80 and r[1] == seq)
             if r:
                 seen = time.time()
                 if r[3] == OK: return r[4]
-                if r[3] == BAD: raise Error("Agent odrzucil operacje.")
-                if r[3] == SESSION and not again:       # komputer wstal od nowa
-                    again = True; s.connect(); s.seq += 1; seq = s.seq; pkt = pack(s.key, op, s.info.session, seq, data); continue
-                if r[3] == BUSY: s.cancel(); s.seq += 1; seq = s.seq; pkt = pack(s.key, op, s.info.session, seq, data)
+                if r[3] == BAD: raise Error("The agent rejected the operation.")
+                if r[3] == SESSION:                     # the computer restarted or somebody else was controlling it in the meantime
+                    old = s.info.session; s.connect()
+                    if n > 1 and s.info.session == old and op in (PORT_IO, KEYS, SCAN, INTR):
+                        raise Error("Somebody else is controlling the computer at the same time and the last operation may or may not have run. Check the screen and try again.")
+                    s.seq += 1; seq = s.seq; pkt = pack(op, s.info.session, seq, data); n = 0; continue
+                if r[3] == BUSY:                        # another operation will end soon, an abandoned one has to be cancelled
+                    n = 0; busy = busy or time.time()
+                    if time.time() - busy > 1.5: s.cancel(); s.seq += 1; seq = s.seq; pkt = pack(op, s.info.session, seq, data); busy = None
                 time.sleep(0.03)
             else: rto = min(rto * 1.5, 0.4)
             if time.time() - seen > 4: break
-        if time.time() - seen > 3: s.info = None; raise Offline(f"{s.host} przestal odpowiadac.")
-        s.cancel(); raise Error("Komputer jest zajety: program nie dopuszcza teraz operacji na plikach ani wywolan DOS-u. Odczyt ekranu i klawisze nadal dzialaja.")
+        if time.time() - seen > 3: s.info = None; raise Offline(f"{s.host} stopped answering.")
+        s.cancel(); raise Error("The computer is busy: the running program does not allow file operations or DOS calls right now. Reading the screen and typing still work.")
     def cancel(s):
         s.seq += 1; seq = s.seq
         for _ in range(4):
-            r = s._xchg(pack(s.key, CANCEL, s.info.session, seq), 0.3, lambda r: r[2] == CANCEL | 0x80 and r[1] == seq)
+            r = s._xchg(pack(CANCEL, s.info.session, seq), 0.3, lambda r: r[2] == CANCEL | 0x80 and r[1] == seq)
             if r: return r[4][0] == 1
 
-    # ------------------------------------------------------------ pamiec i porty
+    # ------------------------------------------------------------ memory and ports
     def peek(s, seg, off, n, step=1, plane=255):
         out = b""; m = 1024
         while len(out) < n:
@@ -162,7 +127,7 @@ class Agent:
     def outp(s, port, val, size=1): s.call(PORT_IO, struct.pack("<BHI", size | 0x80, port, val))
     def index(s, port, first, n): return s.call(INDEX, struct.pack("<HBB", port, first, n))
     def intr(s, no, data=b"", out=None, timeout=8, **r):
-        """Wywolanie przerwania. Rejestr = 'buf' wskazuje na data. out=(seg, off, ile); seg=None: bufor."""
+        """Calls an interrupt. Register = 'buf' points at data. out=(seg, off, count); seg=None: the buffer."""
         if not s.info: s.connect()
         v = lambda n: s.info.xoff if r.get(n) == "buf" else r.get(n, 0xffff if n in ("ds", "es") else 0) & 0xffff
         seg, off, n = out or (None, None, 0); seg = 0xffff if seg is None else seg; off = s.info.xoff if off is None else off
@@ -175,12 +140,12 @@ class Agent:
         if x.cf: raise DosError(x.ax)
         return x
 
-    # ------------------------------------------------------------ stan i ekran
+    # ------------------------------------------------------------ state and screen
     def stat(s):
         c, t, indos, crit, in13, dst, psp, dseq = struct.unpack("<IIBBBBHI", s.call(STAT))
         return dict(idle=c, ticks=t, indos=indos, crit=crit, psp=psp)
     def program(s, psp=None):
-        """(nazwa uruchomionego programu, czy to powloka)"""
+        """(name of the running program, whether it is the shell)"""
         psp = psp or s.stat()["psp"]
         parent = struct.unpack("<H", s.peek(psp, 0x16, 2))[0]
         return s.peek(psp - 1, 8, 8).split(b"\0")[0].decode(CP), parent == psp
@@ -194,30 +159,30 @@ class Agent:
         return dict(mode=b[0] & 0x7f, cols=b[1] | b[2] << 8, start=b[5] | b[6] << 8, page=b[25], cur=(b[7 + 2 * (b[25] & 7)], b[8 + 2 * (b[25] & 7)]),
             shape=b[23] | b[24] << 8, rows=rows[0] + 1 if 20 <= rows[0] < 100 else 25, height=rows[1] | rows[2] << 8)
     def text(s):
-        """Ekran tekstowy jako lista wierszy albo None w trybie graficznym."""
+        """The text screen as a list of lines, or None in a graphics mode."""
         v = s.video()
         if v["mode"] not in (0, 1, 2, 3, 7) and not (v["mode"] > 0x13 and s._vga_text()): return None
         b = s.peek(0xb000 if v["mode"] == 7 else 0xb800, v["start"], v["cols"] * v["rows"], 2)
         return ["".join(map(_glyph, b[i:i + v["cols"]])).rstrip() for i in range(0, len(b), v["cols"])], v
     def _vga_text(s): return not s.index(0x3ce, 6, 1)[0] & 1
 
-    # ------------------------------------------------------------ klawiatura
+    # ------------------------------------------------------------ keyboard
     def keys(s, text, raw=False, delay=0.0):
-        """Wpisuje tekst. Klawisze specjalne w <>: <ENTER> <ESC> <F1> <UP> <CTRL-C> <ALT-X> <LT> (znak <)."""
+        """Types text. Special keys in <>: <ENTER> <ESC> <F1> <UP> <CTRL-C> <ALT-X> <LT> (the < character)."""
         seq = parse_keys(text)
         if raw:
             for up, codes in seq: s.call(SCAN, bytes(c for c in codes)); time.sleep(delay or 0.03)
             return
         words = [w for w, _ in seq]; end = time.time() + 20
-        if None in words: raise Error("Tego klawisza nie da sie podac przez bufor BIOS-u, uzyj trybu raw.")
+        if None in words: raise Error("This key cannot go through the BIOS buffer, use raw mode.")
         while words:
             w = words[:1 if delay else 12]; n = struct.unpack("<I", s.call(KEYS, struct.pack(f"<{len(w)}H", *w)))[0]
             words = words[n:]
             if words:
-                if time.time() > end: raise Error(f"Program nie odbiera klawiszy (zostalo {len(words)}).")
+                if time.time() > end: raise Error(f"The program is not reading keys ({len(words)} left).")
                 time.sleep(delay if n and delay else 0.05)
 
-    # ------------------------------------------------------------ pliki
+    # ------------------------------------------------------------ files
     def _path(s, p): return p.replace("/", "\\").encode(CP) + b"\0"
     def read(s, path, limit=None, progress=None):
         h = s.dos(0x3D00, s._path(path), dx="buf").ax; out = bytearray()
@@ -234,7 +199,7 @@ class Agent:
         try:
             for i in range(0, len(data), 1024):
                 c = data[i:i + 1024]; n = s.dos(0x4000, c, bx=h, cx=len(c), dx="buf").ax
-                if n != len(c): raise Error(f"Brak miejsca na dysku, zapisano {i + n} z {len(data)} bajtow.")
+                if n != len(c): raise Error(f"Disk full, {i + n} of {len(data)} bytes written.")
                 if progress: progress(i + n)
         finally: s.dos(0x3E00, bx=h)
     def delete(s, path):
@@ -242,10 +207,10 @@ class Agent:
         except DosError as e:
             if e.code not in (2, 3): raise
     def size(s, path):
-        """Rozmiar pliku albo None."""
+        """File size or None."""
         for e in s.listdir(path): return e["size"]
     def listdir(s, pattern):
-        """Wpisy pasujace do wzorca, np. C:\\\\*.*"""
+        """Entries matching a pattern, e.g. C:\\\\*.*"""
         if not s.info: s.connect()
         s.dos(0x1A00, ds=s.info.seg, dx=s.info.dta); out = []
         try:
@@ -259,10 +224,10 @@ class Agent:
             if e.code not in (2, 18): raise
         return [e for e in out if e["name"] not in (".", "..")]
 
-    # ------------------------------------------------------------ polecenia
+    # ------------------------------------------------------------ commands
     def run(s, command, timeout=30, limit=200000):
-        """Uruchamia polecenie z wiersza DOS-u i zwraca dict(done, errorlevel, output, screen)."""
-        if not s.at_prompt(): raise Error(f"Komputer nie czeka na polecenie (dziala: {s.program()[0] or 'powloka'}). Obejrzyj ekran; program mozna zamknac klawiszami albo zrestartowac komputer.")
+        """Runs a command at the DOS prompt and returns dict(done, errorlevel, output, screen)."""
+        if not s.at_prompt(): raise Error(f"The computer is not waiting for a command (running: {s.program()[0] or 'shell'}). Look at the screen; you can close the program with keys or restart the computer.")
         t = s.info.tmp + "\\~P"; lines = ["@echo off"]
         for l in command.splitlines():
             if not l.strip(): continue
@@ -278,7 +243,7 @@ class Agent:
             time.sleep(pause); pause = min(pause * 1.4, 0.5)
             try:
                 if s.size(t + ".END"): break
-            except Offline:                         # np. SIEC laduje sterownik od nowa
+            except Offline:                         # e.g. NETUP is reloading the driver
                 time.sleep(1)
             except DosError: pass
             except Error: pass
@@ -288,9 +253,9 @@ class Agent:
         return dict(done=True, errorlevel=int(lvl) if lvl.isdigit() else None, output=out.decode(CP).replace("\r\n", "\n"), screen=s.screen())
     def screen(s):
         t = s.text()
-        return "\n".join(t[0]).rstrip() if t else f"[tryb graficzny {s.video()['mode']:02X}h]"
+        return "\n".join(t[0]).rstrip() if t else f"[graphics mode {s.video()['mode']:02X}h]"
     def reboot(s, cold=False, wait=0):
-        """Restart. wait>0: czeka tyle sekund, az agent wstanie w nowej sesji."""
+        """Restart. wait>0: waits that many seconds for the agent to come back in a new session."""
         if not s.info: s.connect()
         old = s.info.session
         try: s.call(BOOT, bytes([cold, 0]), 2)
@@ -303,9 +268,9 @@ class Agent:
             time.sleep(0.5)
         return False
 
-    # ------------------------------------------------------------ obraz grafiki
+    # ------------------------------------------------------------ graphics image
     def screenshot(s):
-        """(PNG, opis) biezacego ekranu graficznego VGA/EGA/CGA."""
+        """(PNG, description) of the current VGA/EGA/CGA graphics screen."""
         v = s.video(); m = v["mode"]; w = v["cols"] * 8
         pal = s.intr(0x10, ax=0x1017, bx=0, cx=256, dx="buf", out=(None, None, 768)).data
         rgb = [bytes(min(255, c << 2 | c >> 4) for c in pal[i:i + 3]) for i in range(0, 768, 3)]
@@ -324,7 +289,7 @@ class Agent:
             seq4, c = s.index(0x3c4, 4, 1)[0], s.index(0x3d4, 0, 0x19); dbl = (c[9] & 0x1f) + 1 if not c[9] & 0x80 else 2
             vde = (c[0x12] | (c[7] & 2) << 7 | (c[7] & 0x40) << 3) + 1; h = vde // dbl; w = (c[1] + 1) * 4; bpl = c[0x13] * 8; st = c[0xc] << 8 | c[0xd]
             if seq4 & 8: px = s.peek(0xa000, st * 4 & 0xffff, min(bpl * h, 65536))
-            else:                                   # tryb X: cztery plaszczyzny
+            else:                                   # mode X: four planes
                 q = [s.peek(0xa000, st, bpl // 4 * h, 1, p) for p in range(4)]; px = bytes(x for t in zip(*q) for x in t)
             rows = [b"".join(rgb[x] for x in px[y * bpl:y * bpl + w].ljust(w, b"\0")) for y in range(h)]
         elif m in (4, 5, 6):
@@ -333,13 +298,13 @@ class Agent:
             for y in range(h):
                 r = b[(y & 1) * 8192 + y // 2 * 80:][:80]
                 rows.append(b"".join(col[x >> k & 3] for x in r for k in (6, 4, 2, 0)) if m != 6 else b"".join(b"\xff\xff\xff" if x >> k & 1 else b"\0\0\0" for x in r for k in range(7, -1, -1)))
-        else: raise Error(f"Trybu graficznego {m:02X}h nie umiem jeszcze odczytac (obslugiwane: CGA, EGA, VGA, tryb X).")
-        return png(rows), f"{len(rows[0]) // 3}x{len(rows)}, tryb {m:02X}h"
+        else: raise Error(f"Graphics mode {m:02X}h cannot be read yet (supported: CGA, EGA, VGA, mode X).")
+        return png(rows), f"{len(rows[0]) // 3}x{len(rows)}, mode {m:02X}h"
 
 class DosError(Error):
-    T = {2: "nie ma takiego pliku", 3: "nie ma takiego katalogu", 4: "za duzo otwartych plikow", 5: "odmowa dostepu (albo nosnik zabezpieczony)", 8: "brak pamieci",
-        15: "nie ma takiego dysku", 18: "nie ma wiecej plikow", 19: "nosnik zabezpieczony przed zapisem", 21: "naped niegotowy", 80: "plik juz istnieje"}
-    def __init__(s, code): s.code = code; super().__init__(f"Blad DOS-u {code}: {s.T.get(code, 'inny')}.")
+    T = {2: "file not found", 3: "path not found", 4: "too many open files", 5: "access denied (or the disk is write protected)", 8: "out of memory",
+        15: "no such drive", 18: "no more files", 19: "disk is write protected", 21: "drive not ready", 80: "file already exists"}
+    def __init__(s, code): s.code = code; super().__init__(f"DOS error {code}: {s.T.get(code, 'other')}.")
 INTERNAL = set("alias beep break cd chdir cls copy ctty date del dir echo erase exit fddebug goto history if lfnfor lh loadhigh loadfix md memory mkdir path pause popd prompt pushd rd rem ren rename rmdir set shift time truename type ver verify vol which for call ? a: b: c: d: e: f: r:".split())
 
 def png(rows):
@@ -348,7 +313,7 @@ def png(rows):
 _LOW = " ☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼"
 def _glyph(b): return _LOW[b] if b < 32 else "⌂" if b == 127 else bytes([b]).decode(CP)
 
-# ---------------------------------------------------------------- klawisze: znak -> (kod BIOS, kody klawiatury)
+# ---------------------------------------------------------------- keys: character -> (BIOS code, keyboard codes)
 _ROWS = [(2, "1234567890-="), (16, "qwertyuiop[]"), (30, "asdfghjkl;'`"), (43, "\\zxcvbnm,./")]
 _SHIFT = dict(zip('!@#$%^&*()_+{}:"~|<>?', "1234567890-=[];'`\\,./"))
 _SC = {c: i + k for i, r in _ROWS for k, c in enumerate(r)} | {" ": 57}
@@ -366,7 +331,7 @@ def parse_keys(text):
             low = _SHIFT.get(tok, tok.lower()); sc = _SC.get(low, 0); sh = ("SHIFT",) if tok in _SHIFT or tok.isupper() else ()
             b = tok.encode(CP, "replace")[0]; out.append((sc << 8 | b, _press(sc, sh))); continue
         *mods, k = tok[1:-1].upper().split("-"); mods = tuple(mods)
-        if any(x not in ("CTRL", "ALT", "SHIFT") for x in mods): raise Error(f"Nieznany klawisz {tok}")
+        if any(x not in ("CTRL", "ALT", "SHIFT") for x in mods): raise Error(f"Unknown key {tok}")
         if k in ("LT", "GT"): ch, c = ("<", ",") if k == "LT" else (">", "."); out.append((_SC[c] << 8 | ord(ch), _press(_SC[c], ("SHIFT",)))); continue
         if k in _NAMED:
             sc, ch = _NAMED[k]
@@ -390,30 +355,29 @@ def parse_keys(text):
             elif mods == ("SHIFT",): w = sc << 8 | ord(k)
             out.append((w, _press(sc, mods)))
         elif k in ("CTRL", "ALT", "SHIFT"): out.append((None, _press({"CTRL": 29, "ALT": 56, "SHIFT": 42}[k])))
-        else: raise Error(f"Nieznany klawisz {tok}")
+        else: raise Error(f"Unknown key {tok}")
     return out
 
 def main():
     import argparse
-    p = argparse.ArgumentParser(description="Zdalne sterowanie komputerem z dyskietka PUPPET"); p.add_argument("--host", help="adres IP (domyslnie: szukaj w sieci)"); p.add_argument("--port", type=int)
+    p = argparse.ArgumentParser(description="Remote control of a computer running the PUPPET floppy"); p.add_argument("--host", help="IP address (default: look on the network)"); p.add_argument("--port", type=int)
     q = p.add_subparsers(dest="c", required=True)
-    for n, h, *a in (("szukaj", "agenci w sieci lokalnej"), ("info", "co to za komputer"), ("ekran", "zawartosc ekranu"), ("zrzut", "ekran graficzny do pliku PNG", "plik"), ("klawisze", "np. 'dir<ENTER>'", "tekst"),
-        ("run", "uruchom polecenie DOS", "polecenie"), ("dir", "lista plikow", "wzorzec"), ("pobierz", "plik z DOS-u na Maca", "zrodlo", "cel"), ("wyslij", "plik z Maca do DOS-u", "zrodlo", "cel"), ("restart", "restart komputera"), ("klucz", "wpisz klucz do pobranego obrazu dyskietki", "obraz")):
+    for n, h, *a in (("find", "agents on the local network"), ("info", "what computer this is"), ("screen", "contents of the screen"), ("screenshot", "graphics screen to a PNG file", "file"), ("keys", "e.g. 'dir<ENTER>'", "text"),
+        ("run", "run a DOS command", "command"), ("dir", "list files", "pattern"), ("download", "file from DOS to this computer", "source", "target"), ("upload", "file from this computer to DOS", "source", "target"), ("reboot", "restart the computer")):
         x = q.add_parser(n, help=h); [x.add_argument(i) for i in a]
     a = p.parse_args()
     try:
-        if a.c == "klucz": print(f"Klucz z {set_key(a.obraz)} jest w obrazie {a.obraz}."); return
-        if a.c == "szukaj":
-            f = discover(load_key()); print("\n".join(f"{ip}  {i.mac}" for ip, i in f.items()) or "Nikt nie odpowiada."); return
+        if a.c == "find":
+            f = discover(); print("\n".join(f"{ip}  {i.mac}" for ip, i in f.items()) or "Nobody answers."); return
         g = Agent(a.host, a.port); g.connect()
-        if a.c == "info": print(f"{g.host}: MAC {g.info.mac}, IRQ karty {g.info.irq}, katalog roboczy {g.info.tmp}\\, dziala: {g.program()[0]}")
-        elif a.c == "ekran": print(g.screen())
-        elif a.c == "zrzut": b, d = g.screenshot(); open(a.plik, "wb").write(b); print(d)
-        elif a.c == "klawisze": g.keys(a.tekst)
-        elif a.c == "run": r = g.run(a.polecenie); print(r["output"] or r["screen"], end=""); sys.exit(0 if r["done"] else 2)
-        elif a.c == "dir": [print(f"{e['name']:13}{'<DIR>' if e['dir'] else e['size']:>10}  {e['time']}") for e in g.listdir(a.wzorzec)]
-        elif a.c == "pobierz": b = g.read(a.zrodlo); open(a.cel, "wb").write(b); print(len(b), "bajtow")
-        elif a.c == "wyslij": b = open(a.zrodlo, "rb").read(); g.write(a.cel, b); print(len(b), "bajtow")
-        elif a.c == "restart": print("wstal" if g.reboot(wait=90) else "nie odpowiada po restarcie")
+        if a.c == "info": print(f"{g.host}: MAC {g.info.mac}, card IRQ {g.info.irq}, working directory {g.info.tmp}\\, running: {g.program()[0]}")
+        elif a.c == "screen": print(g.screen())
+        elif a.c == "screenshot": b, d = g.screenshot(); open(a.file, "wb").write(b); print(d)
+        elif a.c == "keys": g.keys(a.text)
+        elif a.c == "run": r = g.run(a.command); print(r["output"] or r["screen"], end=""); sys.exit(0 if r["done"] else 2)
+        elif a.c == "dir": [print(f"{e['name']:13}{'<DIR>' if e['dir'] else e['size']:>10}  {e['time']}") for e in g.listdir(a.pattern)]
+        elif a.c == "download": b = g.read(a.source); open(a.target, "wb").write(b); print(len(b), "bytes")
+        elif a.c == "upload": b = open(a.source, "rb").read(); g.write(a.target, b); print(len(b), "bytes")
+        elif a.c == "reboot": print("back up" if g.reboot(wait=90) else "no answer after the restart")
     except (Error, OSError) as e: sys.exit(str(e))
 if __name__ == "__main__": main()

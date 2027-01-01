@@ -1,23 +1,23 @@
-; E100P - packet driver dla Intel EtherExpress PRO/100 (82557/8/9, ICH; PCI)
+; E100P - packet driver for the Intel EtherExpress PRO/100 (82557/8/9, ICH; PCI)
 %define DRVNAME 'Intel PRO/100'
 %define DRVTYPE 0x71
 %define IOBAR 1
-NRX       equ 16                ; 8 nie miesci okna TCP pocietego na ramki 576 B
-CFG       equ 0C00h             ; blok konfiguracji / adresu stacji (30 B)
-TCB       equ 0C20h             ; 16 B naglowka, ramka tuz za nim
+NRX       equ 16                ; 8 cannot hold a TCP window split into 576 B frames
+CFG       equ 0C00h             ; configuration block / station address block (30 B)
+TCB       equ 0C20h             ; 16 B header, the frame right behind it
 TXBUF     equ TCB+16
-RFD       equ 1240h             ; NRX * (16 B naglowka + 1520 B danych)
+RFD       equ 1240h             ; NRX * (16 B header + 1520 B data)
 RFDLEN    equ 1536
 INIT_BASE equ RFD+NRX*RFDLEN
 %include "core.inc"
 
-; CSR: 0 status, 1 potwierdzenia, 2 komenda, 3 maska, 4 wskaznik, 8 PORT, 0Eh EEPROM, 10h MDI
+; CSR: 0 status, 1 acknowledge, 2 command, 3 mask, 4 pointer, 8 PORT, 0Eh EEPROM, 10h MDI
 CUSTART   equ 10h
 RUSTART   equ 01h
 RUABORT   equ 04h
-INTMASK   equ 0ACh              ; zostaja: FR (ramka) i RNR (brak buforow)
+INTMASK   equ 0ACh              ; left enabled: FR (frame) and RNR (no buffers)
 
-; AL = komenda, EBX = wskaznik fizyczny (tylko gdy start/baza)
+; AL = command, EBX = physical pointer (only for start/base)
 scb:    mov  ah,al
         call scbwait
         mov  dx,[io]
@@ -29,7 +29,7 @@ scb:    mov  ah,al
         mov  al,ah
         out  dx,al
         ret
-scbwait:push cx                 ; karta przyjela poprzednia komende?
+scbwait:push cx                 ; did the card take the previous command?
         push ax
         mov  dx,[io]
         add  dx,2
@@ -46,10 +46,10 @@ scbwait:push cx                 ; karta przyjela poprzednia komende?
 hw_irqcheck:
         mov  dx,[io]
         in   ax,dx
-        cmp  ah,0FFh            ; karty nie ma
+        cmp  ah,0FFh            ; the card is gone
         je   .no
         cmp  ah,1
-        ret                     ; CF=1, gdy AH=0
+        ret                     ; CF=1 when AH=0
 .no:    stc
         ret
 
@@ -59,9 +59,9 @@ hw_isr: mov  bp,32
         in   al,dx
         or   al,al
         jz   .end
-        out  dx,al              ; potwierdz wszystko, co widac
+        out  dx,al              ; acknowledge everything visible
         call rxring
-        mov  dx,[io]            ; odbiornik stoi? (RUS != Ready)
+        mov  dx,[io]            ; receiver stopped? (RUS != Ready)
         in   al,dx
         and  al,3Ch
         cmp  al,10h
@@ -95,13 +95,13 @@ rxring: mov  bx,[rxcur]
         jmp  .next
 .bad:   inc  dword [st_ine]
 .next:  mov  bx,[rxcur]
-        mov  di,bx              ; DI = poprzedni deskryptor (ma znacznik konca)
+        mov  di,bx              ; DI = previous descriptor (it has the end marker)
         sub  di,RFDLEN
         cmp  bx,RFD
         jne  .p
         mov  di,RFD+(NRX-1)*RFDLEN
 .p:     mov  word [bx+12],0
-        mov  word [bx+2],8000h  ; nowy koniec listy
+        mov  word [bx+2],8000h  ; new end of the list
         mov  word [bx],0
         mov  word [di+2],0
         add  bx,RFDLEN
@@ -112,19 +112,19 @@ rxring: mov  bx,[rxcur]
         jmp  rxring
 .end:   ret
 
-; czeka na koniec poprzedniej komendy jednostki nadawczej
+; waits for the previous transmit unit command to end
 hw_txwait:
         push cx
         mov  dx,[io]
         xor  cx,cx
 .w:     in   al,dx
-        test al,0C0h            ; CU bezczynna
+        test al,0C0h            ; CU idle
         jnz  .b
         call scbwait
         cmp  byte [cuwait],0
         je   .ok
         mov  bx,[cublk]
-        test byte [bx+1],80h    ; blok wykonany
+        test byte [bx+1],80h    ; block done
         jnz  .ok
         mov  dx,[io]
 .b:     in   al,61h
@@ -134,9 +134,9 @@ hw_txwait:
         pop  cx
         ret
 
-; BX = blok komend, AX = komenda; uruchamia CU
+; BX = command block, AX = command; starts the CU
 cugo:   mov  word [bx],0
-        or   ax,8000h           ; ostatni na liscie
+        or   ax,8000h           ; last in the list
         mov  [bx+2],ax
         mov  dword [bx+4],-1
         mov  [cublk],bx
@@ -146,24 +146,24 @@ cugo:   mov  word [bx],0
         mov  al,CUSTART
         jmp  scb
 
-hw_txgo:mov  bx,TCB             ; CX = dlugosc
-        mov  dword [bx+8],-1    ; tryb prosty: dane za naglowkiem
+hw_txgo:mov  bx,TCB             ; CX = length
+        mov  dword [bx+8],-1    ; simple mode: data behind the header
         or   cx,8000h
         mov  [bx+12],cx
-        mov  word [bx+14],0E0h  ; nadawaj dopiero cala ramke
+        mov  word [bx+14],0E0h  ; transmit only once the whole frame is there
         mov  ax,4
         jmp  cugo
 
-; filtr odbioru przez blok Configure; CX = tryb 1..6
+; receive filter through the Configure block; CX = mode 1..6
 hw_setmode:
         mov  al,48h
         mov  ah,05h
         cmp  cx,3
         jae  .b
-        or   al,2               ; bez rozgloszeniowych
+        or   al,2               ; without broadcasts
 .b:     cmp  cx,4
         jb   .m
-        or   ah,8               ; wszystkie multicast
+        or   ah,8               ; all multicast
 .m:     cmp  cx,6
         jne  .p
         or   al,1               ; promiscuous
@@ -181,12 +181,12 @@ sendcfg:call hw_txwait
 
 hw_stop:mov  dx,[io]
         add  dx,3
-        mov  al,1               ; maska wszystkich przerwan
+        mov  al,1               ; mask all interrupts
         out  dx,al
         mov  al,RUABORT
         call scb
         call scbwait
-hwreset:mov  eax,2              ; selektywny reset, potem pelny
+hwreset:mov  eax,2              ; selective reset, then a full one
         call .port
         xor  eax,eax
         call .port
@@ -209,7 +209,7 @@ cublk   dw 0
 cuwait  db 0
 cfgdata db 22,8,0,0,0,80h,32h,3,1,0,2Eh,0,60h,0,0F2h,48h,0,40h,0F2h,80h,3Fh,5
 res_end:
-        times -((res_end-$$+100h) > CFG) db 0   ; blad kompilacji, gdy kod wchodzi na bufory
+        times -((res_end-$$+100h) > CFG) db 0   ; build error when the code runs into the buffers
 
 %include "load.inc"
 %include "pci.inc"
@@ -246,8 +246,8 @@ hw_probe:
         stc
         ret
 
-; --- EEPROM 93C46/93C66 (6 lub 8 bitow adresu) ---
-eestart:mov  dx,[io]            ; CS + bit startu + "czytaj"
+; --- EEPROM 93C46/93C66 (6 or 8 address bits) ---
+eestart:mov  dx,[io]            ; CS + start bit + "read"
         add  dx,0Eh
         mov  ax,2
         out  dx,ax
@@ -261,7 +261,7 @@ eestart:mov  dx,[io]            ; CS + bit startu + "czytaj"
         shl  si,1
         loop .b
         ret
-eebit:  shl  al,2               ; AL = bit -> AL = bit z EEPROM
+eebit:  shl  al,2               ; AL = bit -> AL = bit from the EEPROM
         or   al,2
         xor  ah,ah
         out  dx,ax
@@ -287,7 +287,7 @@ eedly:  push ax
         in   al,61h
         pop  ax
         ret
-eesize: call eestart            ; po ostatnim bicie adresu EEPROM wystawia 0
+eesize: call eestart            ; after the last address bit the EEPROM outputs 0
         mov  byte [eebits],0
 .l:     xor  al,al
         call eebit
@@ -300,7 +300,7 @@ eesize: call eestart            ; po ostatnim bicie adresu EEPROM wystawia 0
 eestop: xor  ax,ax
         out  dx,ax
         jmp  eedly
-eeread: push cx                 ; BX = slowo -> AX
+eeread: push cx                 ; BX = word -> AX
         call eestart
         movzx cx,byte [eebits]
         push cx
@@ -326,7 +326,7 @@ eeread: push cx                 ; BX = slowo -> AX
         pop  cx
         ret
 
-; AL = rejestr PHY -> AX
+; AL = PHY register -> AX
 miird:  push cx
         movzx eax,al
         shl  eax,16
@@ -355,12 +355,12 @@ hw_init:
         call print
         call miilink
         xor  ebx,ebx
-        mov  al,6               ; baza RU = 0
+        mov  al,6               ; RU base = 0
         call scb
         xor  ebx,ebx
-        mov  al,60h             ; baza CU = 0
+        mov  al,60h             ; CU base = 0
         call scb
-        mov  si,mac             ; adres stacji
+        mov  si,mac             ; station address
         mov  di,CFG+8
         mov  cx,3
         rep  movsw
@@ -374,7 +374,7 @@ hw_init:
         call hw_setmode
         test byte [CFG+1],20h
         jz   .bad
-        mov  di,RFD             ; pierscien odbiorczy
+        mov  di,RFD             ; receive ring
         mov  eax,[segphys]
         add  eax,RFD
         mov  cx,NRX
@@ -409,10 +409,10 @@ hw_start:
 
 eebits  db 0
 eebitv  db 0
-m_help  db 'Uzycie: E100P [0x60] [/n:karta|/d:adresPCI] [/u]',13,10,'$'
-m_eeprom db 13,10,'Blad: nieczytelny EEPROM karty.',13,10,'$'
-m_cfg   db 13,10,'Blad: karta nie przyjela konfiguracji (bus mastering?).',13,10,'$'
-m_link  db 13,10,'Lacze$'
+m_help  db 'Usage: E100P [0x60] [/n:card|/d:PCIaddr] [/u]',13,10,'$'
+m_eeprom db 13,10,'Error: cannot read the card EEPROM.',13,10,'$'
+m_cfg   db 13,10,'Error: the card rejected its configuration (bus mastering?).',13,10,'$'
+m_link  db 13,10,'Link$'
 align 2
 mediatab dw 0,0
 pcitab: dw 8086h,1229h,0,n1229, 8086h,1209h,0,n1209, 8086h,1030h,0,n1030, 8086h,1029h,0,n1229

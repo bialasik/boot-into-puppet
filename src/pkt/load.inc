@@ -1,12 +1,12 @@
-; load.inc - ladowanie/odinstalowanie (czesc nierezydentna, przenoszona ponad bufory)
-; Karta dostarcza: pcitab, hw_probe (MAC), hw_init (bufory, media), hw_start, INIT_BASE, m_help
+; load.inc - loading/uninstalling (non-resident part, moved above the buffers)
+; The card supplies: pcitab, hw_probe (MAC), hw_init (buffers, media), hw_start, INIT_BASE, m_help
 section .text
 boot:   cld
         mov  si,init_src+(init_end-init_start)-1
         mov  di,init_end-1
         mov  cx,init_end-init_start
         std
-        rep  movsb                      ; kopia od konca: obszary moga sie nakladac
+        rep  movsb                      ; copy from the end: the areas may overlap
         cld
         jmp  init_start
 align 16
@@ -19,7 +19,7 @@ init_start:
         jc   fail
         cmp  byte [opt_u],0
         jne  uninstall
-        call findpkt                    ; przerwanie wolne?
+        call findpkt                    ; interrupt free?
         mov  dx,m_busy
         jnc  fail
 %ifdef HAVE_ISA
@@ -27,7 +27,7 @@ init_start:
         jne  .isa
 %endif
 %ifdef HAVE_EISA
-        cmp  byte [eslot],0             ; /s:gniazdo
+        cmp  byte [eslot],0             ; /s:slot
         jne  .eisa
 %endif
         call pci_check
@@ -71,7 +71,7 @@ init_start:
         call showinfo
         call hw_init
         jc   fail
-        ; wektory
+        ; vectors
         xor  ax,ax
         mov  es,ax
         movzx bx,byte [irq]
@@ -94,13 +94,13 @@ init_start:
         mov  [es:bx+2],cs
         push cs
         pop  es
-        ; odmaskuj IRQ
+        ; unmask the IRQ
         mov  cl,[irq]
         mov  dx,21h
         cmp  cl,8
         jb   .p
         in   al,dx
-        and  al,0FBh                    ; kaskada
+        and  al,0FBh                    ; cascade
         out  dx,al
         mov  dl,0A1h
         sub  cl,8
@@ -112,7 +112,7 @@ init_start:
         not  ah
         and  al,ah
         mov  [tmpmask],al
-        ; lancuch tylko, gdy ktos juz korzysta z tej linii (BIOS moglby ja zamaskowac)
+        ; chain only when somebody already uses this line (the BIOS could mask it)
         cmp  byte [wasmask],0
         jne  .noch
         cmp  word [oldirq+2],0F000h
@@ -142,7 +142,7 @@ uninstall:
         mov  al,[intno]
         mov  [.i1+1],al
         mov  [.i2+1],al
-        mov  ax,0201h                   ; uchwyt na nieuzywany typ
+        mov  ax,0201h                   ; handle for an unused type
         mov  bx,-1
         xor  dl,dl
         mov  cx,2
@@ -166,7 +166,7 @@ uninstall:
 .recv:  xor  di,di
         mov  es,di
         retf
-; CF=0 gdy pod [intno] jest packet driver
+; CF=0 when there is a packet driver at [intno]
 findpkt:push es
         xor  ax,ax
         mov  es,ax
@@ -249,7 +249,7 @@ parse:  mov  si,81h
         jc   .bad
         mov  [isaio],ax
         jmp  .n
-.s6:    cmp  al,'q'                     ; IRQ dziesietnie
+.s6:    cmp  al,'q'                     ; IRQ in decimal
         jne  .s7
         call colon
         jc   .bad
@@ -345,23 +345,23 @@ showinfo:
 %include "util.inc"
 
 m_banner db DRVNAME,' - Puppet',13,10,'$'
-m_busy   db 'Blad: pod tym przerwaniem jest juz packet driver.',13,10,'$'
-m_nopci  db 'Blad: brak PCI BIOS.',13,10,'$'
-m_nocard db 'Nie znaleziono obslugiwanej karty.',13,10,'$'
-m_noio   db 13,10,'Blad: BIOS nie przydzielil portow I/O.',13,10,'$'
-m_noirq  db 13,10,'Blad: BIOS nie przydzielil IRQ.',13,10,'$'
-m_nobm   db 13,10,'Blad: nie da sie wlaczyc bus masteringu, a ta karta go wymaga.',13,10,'$'
+m_busy   db 'Error: this interrupt already has a packet driver.',13,10,'$'
+m_nopci  db 'Error: no PCI BIOS.',13,10,'$'
+m_nocard db 'No supported card found.',13,10,'$'
+m_noio   db 13,10,'Error: the BIOS assigned no I/O ports.',13,10,'$'
+m_noirq  db 13,10,'Error: the BIOS assigned no IRQ.',13,10,'$'
+m_nobm   db 13,10,'Error: cannot enable bus mastering, which this card needs.',13,10,'$'
 m_io     db ': I/O $'
 m_irq    db ', IRQ $'
 %ifdef MMIO
-m_mem    db ': pamiec $'
+m_mem    db ': memory $'
 %endif
 m_mac    db ', MAC $'
-m_bmon   db 13,10,'BIOS nie wlaczyl bus masteringu - wlaczony teraz.$'
-m_ok     db 13,10,'Sterownik zaladowany.',13,10,'$'
-m_gone   db 'Sterownik usuniety.',13,10,'$'
-m_none   db 'Brak packet drivera pod tym przerwaniem.',13,10,'$'
-m_cant   db 'Nie mozna usunac: sterownik w uzyciu.',13,10,'$'
+m_bmon   db 13,10,'The BIOS left bus mastering off - enabled now.$'
+m_ok     db 13,10,'Driver loaded.',13,10,'$'
+m_gone   db 'Driver removed.',13,10,'$'
+m_none   db 'No packet driver at this interrupt.',13,10,'$'
+m_cant   db 'Cannot remove: the driver is in use.',13,10,'$'
 opt_u    db 0
 opt_m    db 0FFh
 cardno   db 0

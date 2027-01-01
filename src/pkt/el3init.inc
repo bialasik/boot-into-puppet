@@ -1,9 +1,9 @@
-; el3init.inc - wspolna czesc ladujaca kart 3Com (3C59x, 3C90x)
-; AL = okno
+; el3init.inc - shared loading part for 3Com cards (3C59x, 3C90x)
+; AL = window
 win:    mov  ah,C_WIN>>8
         jmp  cmd
 
-; MAC z EEPROM -> [mac]; CF=1, DX=komunikat przy bledzie
+; MAC from EEPROM -> [mac]; on error CF=1, DX=message
 getmac:
         xor  al,al
         call win
@@ -29,7 +29,7 @@ getmac:
 .bad:   mov  dx,m_eeprom
         stc
         ret
-eeprom: call .wait              ; BX = adres -> AX
+eeprom: call .wait              ; BX = address -> AX
         jc   .r
         mov  al,bl
         or   al,80h
@@ -37,7 +37,7 @@ eeprom: call .wait              ; BX = adres -> AX
         out  dx,ax
         call .wait
         jc   .r
-        inc  dx                 ; dane sa slowo dalej
+        inc  dx                 ; the data is one word further
         inc  dx
         in   ax,dx
         clc
@@ -59,7 +59,7 @@ eeprom: call .wait              ; BX = adres -> AX
         ret
 
 setmac:
-        mov  al,2               ; adres stacji
+        mov  al,2               ; station address
         call win
         mov  dx,[io]
         mov  si,mac
@@ -74,7 +74,7 @@ setmac:
         add  dx,2
         loop .k
         ret
-; AL = zlacze: wpis do InternalConfig (z [icfg]) i MediaStatus
+; AL = connector: written to InternalConfig (from [icfg]) and MediaStatus
 setxcvr:mov  [xcvr],al
         mov  al,3
         call win
@@ -82,11 +82,11 @@ setxcvr:mov  [xcvr],al
         movzx ebx,al
         shl  ebx,20
         mov  eax,[icfg]
-        and  eax,0FE0FFFFFh     ; typ zlacza i autoselect
+        and  eax,0FE0FFFFFh     ; connector type and autoselect
         or   eax,ebx
         mov  dx,[io]
         out  dx,eax
-        cmp  byte [xcvr],3      ; BNC: przetwornica
+        cmp  byte [xcvr],3      ; BNC: DC converter
         jne  .nc
         mov  ax,C_COAXON
         call cmdw
@@ -100,7 +100,7 @@ setxcvr:mov  [xcvr],al
         and  ax,~00C8h
         cmp  byte [xcvr],0
         jne  .x1
-        or   al,0C0h            ; 10BASE-T: kontrola lacza i jabber
+        or   al,0C0h            ; 10BASE-T: link check and jabber
 .x1:    cmp  byte [xcvr],1
         jne  .x2
         or   al,8               ; AUI: SQE
@@ -111,7 +111,7 @@ setxcvr:mov  [xcvr],al
 .lb:    or   al,80h
 .x3:    out  dx,ax
         ret
-; wypisz nazwe zlacza [xcvr]
+; print the connector name [xcvr]
 prmedia:mov  dx,m_media
         call print
         mov  bx,mediatab
@@ -129,7 +129,7 @@ prmedia:mov  dx,m_media
         call putc
         jmp  .p
 .r:     ret
-hw_fulldup:                     ; MacControl: pelny dupleks
+hw_fulldup:                     ; MacControl: full duplex
         mov  al,3
         call win
         mov  dx,[io]
@@ -138,7 +138,7 @@ hw_fulldup:                     ; MacControl: pelny dupleks
         or   al,20h
         out  dx,ax
         ret
-; AL = rejestr PHY -> AX
+; AL = PHY register -> AX
 miird:  push bx
         push cx
         movzx bx,al
@@ -178,7 +178,7 @@ miird:  push bx
         out  dx,ax
         mov  eax,ebx
         shr  eax,1
-        test ebx,20000h         ; brak odpowiedzi PHY
+        test ebx,20000h         ; no answer from the PHY
         jz   .k
         mov  ax,-1
 .k:     pop  cx
@@ -195,8 +195,8 @@ miird:  push bx
         pop  ax
         ret
 
-m_eeprom db 13,10,'Blad: nieczytelny EEPROM karty.',13,10,'$'
-m_media db 13,10,'Zlacze $'
+m_eeprom db 13,10,'Error: cannot read the card EEPROM.',13,10,'$'
+m_media db 13,10,'Connector $'
 mediatab dw s_auto,0FFh, s_tp,0, s_aui,1, s_bnc,3, s_tx,4, s_fx,5, s_mii,6, s_nway,8, 0,0
 s_auto  db 'auto',0
 s_tp    db 'tp',0
@@ -207,7 +207,7 @@ s_fx    db 'fx',0
 s_mii   db 'mii',0
 s_nway  db 'nway',0
 icfg    dd 0
-macword dw 0Ah                  ; MAC: slowa 0Ah..0Ch EEPROM
-eecmd   dw 0Ah                  ; port komend EEPROM i maska bitu zajetosci (starszy bajt)
+macword dw 0Ah                  ; MAC: EEPROM words 0Ah..0Ch
+eecmd   dw 0Ah                  ; EEPROM command port and busy bit mask (high byte)
 eebusy  db 80h
 xcvr    db 0

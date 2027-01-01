@@ -1,15 +1,15 @@
-"""Test karty: sterownik -> DHCP -> pobranie 150 KB i porownanie bajtow.
-nic.py NAZWA EMULATOR:KARTA 'POLECENIE STEROWNIKA' [plik_sterownika]  (mozna podac kilka trojek rozdzielonych --)"""
+"""Card test: driver -> DHCP -> 150 KB download compared byte by byte.
+nic.py NAME EMULATOR:CARD 'DRIVER COMMAND' [driver_file]  (several groups can be given, separated by --)"""
 import os, sys, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import emu, floppy
-HELP = ("BMOFF", "EISASIG", "IRQ9", "NETDET")  # programy pomocnicze, nie sterowniki
+HELP = ("BMOFF", "EISASIG", "IRQ9", "NETDET")  # helper programs, not drivers
 def run(c, port):
     name, target, cmd = c[:3]; kind, card = target.split(":", 1); exe = [x.split()[0] for x in cmd.split(";") if x.split()[0] not in HELP][0]
     path = c[3] if len(c) > 3 else f"{floppy.VENDOR}/drivers/{exe}.COM"
     ip = "10.0.2.2"
-    steps = "\n".join(x.strip() + " >>A:\\OUT.TXT" for x in cmd.split(";"))  # ';' rozdziela kolejne polecenia
+    steps = "\n".join(x.strip() + " >>A:\\OUT.TXT" for x in cmd.split(";"))  # ';' separates commands
     pre = "".join(f"HTGET -o A:\\F.BIN http://{ip}:{port}/f.bin >>A:\\OUT.TXT\n" for _ in range(int(os.environ.get("ROUNDS", 1)) - 1))
     bat = f"""@echo off
 set Q=ZZ
@@ -35,7 +35,7 @@ if __name__ == "__main__":
         else: cur.append(a)
     port = emu.serve()
     with ThreadPoolExecutor(int(os.environ.get("WORKERS", 4))) as ex: R = list(ex.map(lambda c: run(c, port), cases))
-    for n, ok, l, el, out in R: print(f"{n:18}{'OK' if ok else 'BLAD'}  {l}/150000  {el:.0f}s")
+    for n, ok, l, el, out in R: print(f"{n:18}{'OK' if ok else 'FAIL'}  {l}/150000  {el:.0f}s")
     for n, ok, l, el, out in R:
         if not ok or os.environ.get("V"): print(f"##### {n}\n" + "\n".join(x for x in out.splitlines() if x.strip())[:1800])
     sys.exit(not all(r[1] for r in R))

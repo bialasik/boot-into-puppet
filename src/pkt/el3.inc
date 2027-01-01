@@ -1,4 +1,4 @@
-; el3.inc - wspolna czesc rezydentna kart 3Com z rejestrem komend pod 0Eh (3C59x, 3C90x)
+; el3.inc - shared resident part for 3Com cards with the command register at 0Eh (3C59x, 3C90x)
 C_WIN     equ 0800h
 C_COAXON  equ 1000h
 C_RXOFF   equ 1800h
@@ -14,7 +14,7 @@ C_FILTER  equ 8000h
 C_TXTHR   equ 9800h
 C_STATOFF equ 0B000h
 
-cmdw:   call cmd                ; komenda z czekaniem na wykonanie
+cmdw:   call cmd                ; command, waiting until it is done
         push cx
         xor  cx,cx
 .w:     in   ax,dx
@@ -34,7 +34,7 @@ hw_irqcheck:
         add  dx,0Eh
         in   ax,dx
         shr  al,1
-        cmc                     ; CF=1, gdy karta nie zglasza przerwania
+        cmc                     ; CF=1 when the card does not signal an interrupt
         ret
 
 txstatus:
@@ -44,11 +44,11 @@ txstatus:
         in   al,dx
         test al,80h
         jz   .end
-        out  dx,al              ; zdejmij wpis
+        out  dx,al              ; pop the entry
         test al,3Ch
         jz   .n
         inc  dword [st_oute]
-        test al,30h             ; underrun / jabber wymaga resetu nadajnika
+        test al,30h             ; underrun / jabber needs a transmitter reset
         jz   .on
         mov  ax,C_TXRESET
         call cmdw
@@ -59,14 +59,14 @@ txstatus:
 .n:     loop .l
 .end:   ret
 
-hw_setmode:                     ; CX = tryb 1..6
+hw_setmode:                     ; CX = mode 1..6
         mov  bx,cx
         mov  al,[bx+.tab-1]
         mov  ah,C_FILTER>>8
         jmp  cmd
 .tab    db 0,1,5,7,7,0Fh
 
-; lista komend zakonczona -1
+; command list ended by -1
 hw_stop:mov  si,stopseq
 .l:     lodsw
         cmp  ax,-1

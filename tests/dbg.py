@@ -1,4 +1,4 @@
-"""Uruchamia obraz dyskietki z wlasnym FDAUTO.BAT i pokazuje pliki *.TXT. dbg.py EMULATOR:KARTA 'POLECENIE;POLECENIE'"""
+"""Runs the floppy image with its own FDAUTO.BAT and shows the *.TXT files. dbg.py EMULATOR:CARD 'COMMAND;COMMAND'"""
 import os, sys, re
 from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.abspath(__file__)); sys.path[:0] = [H, H + "/../tools"]
@@ -15,4 +15,4 @@ def run(spec, cmds):
 if __name__ == "__main__":
     a = sys.argv[1:]
     with ThreadPoolExecutor(8) as ex:
-        for s, log, out, scr in ex.map(lambda p: run(*p), zip(a[::2], a[1::2])): print(f"##### {s} {'koniec' if out else 'ZAWIESZONE'}\n" + "\n".join(x.rstrip() for x in log.splitlines() if x.strip()) + ("\n--- ekran\n" + "\n".join(x.rstrip() for x in scr.splitlines() if x.strip()) if os.environ.get("SCR") else ""))
+        for s, log, out, scr in ex.map(lambda p: run(*p), zip(a[::2], a[1::2])): print(f"##### {s} {'done' if out else 'HUNG'}\n" + "\n".join(x.rstrip() for x in log.splitlines() if x.strip()) + ("\n--- screen\n" + "\n".join(x.rstrip() for x in scr.splitlines() if x.strip()) if os.environ.get("SCR") else ""))

@@ -1,6 +1,6 @@
 /*
- * Intel EtherExpress PRO/10 (epro10) i PRO/10+ Plug and Play (epro10p), uklad 82595, dla QEMU.
- * Tylko do testow wykrywania i gotowego sterownika EPROPKT; opis rejestrow wg Linuksa (eepro.c) i zrodel Crynwr.
+ * Intel EtherExpress PRO/10 (epro10) and PRO/10+ Plug and Play (epro10p), 82595 chip, for QEMU.
+ * Only for testing detection and the prebuilt EPROPKT driver; registers as described by Linux (eepro.c) and the Crynwr sources.
  */
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
@@ -32,7 +32,7 @@ static void upd(Epro *e)
     if (n != e->irqno) { if (e->irqno > 0) qemu_irq_lower(isa_get_irq(&e->isa, e->irqno)); e->irqno = n; }
     if (n > 0) qemu_set_irq(isa_get_irq(&e->isa, n), e->on && e->r1[1] & 0x80 && e->st & ~e->mask & 15);
 }
-static uint16_t step(Epro *e, uint16_t a, int n)   /* wskaznik zawija sie wewnatrz obszaru, w ktorym jest */
+static uint16_t step(Epro *e, uint16_t a, int n)   /* the pointer wraps within the area it is in */
 {
     while (n--) {
         a++;
@@ -47,13 +47,13 @@ static uint8_t rb(Epro *e, uint16_t a) { return e->ram[a & 0x7fff]; }
 static uint16_t ramr(Epro *e, uint16_t a) { return rb(e, a) | rb(e, step(e, a, 1)) << 8; }
 static void ramw(Epro *e, uint16_t a, uint16_t v) { e->ram[a & 0x7fff] = v; e->ram[step(e, a, 1) & 0x7fff] = v >> 8; }
 
-static void txdone(void *o)   /* dane sa czytane dopiero teraz: zbyt wczesne nadpisanie bufora zepsuje ramke */
+static void txdone(void *o)   /* the data is read only now: overwriting the buffer too early corrupts the frame */
 {
     Epro *e = o; uint8_t b[2048]; uint16_t a = e->xcur, c = ramr(e, step(e, a, 6)), n = c & 0x3fff, p = step(e, a, 8); int i;
     if (e->cmd == 4) {
         for (i = 0; i < n && i < sizeof(b); i++, p = step(e, p, 1)) b[i] = rb(e, p);
         if (!(e->r2[2] & 0x10)) memcpy(b + 6, e->r2 + 4, 6);
-        if (n >= 60 && n <= 1514) qemu_send_packet(qemu_get_queue(e->nic), b, n); else warn_report("epro10: ramka %d B", n);
+        if (n >= 60 && n <= 1514) qemu_send_packet(qemu_get_queue(e->nic), b, n); else warn_report("epro10: frame of %d B", n);
     }
     ramw(e, a, ramr(e, a) | 0x80); ramw(e, step(e, a, 2), GOOD); e->last = e->cmd;
     if (e->cmd == 4 && c & 0x8000) { e->xcur = ramr(e, step(e, a, 4)); timer_mod(e->txt, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 200000); return; }
@@ -71,7 +71,7 @@ static void command(Epro *e, uint8_t v)
     switch (v & 0x1f) {
     case 0: break;
     case 3: case 4:
-        if (e->cmd) { error_report("epro10: komenda w trakcie poprzedniej"); break; }
+        if (e->cmd) { error_report("epro10: command while the previous one is running"); break; }
         e->cmd = v & 0x1f; e->st |= 0x10; e->xcur = e->xbar;
         timer_mod(e->txt, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100000); break;
     case 7: e->last = 7; e->st |= EXEC_INT; upd(e); break;
@@ -79,10 +79,10 @@ static void command(Epro *e, uint8_t v)
     case 0xa: case 0xb: e->rxon = false; break;
     case 0xe: reset(e, true); break;
     case 0x1e: reset(e, false); break;
-    default: error_report("epro10: nieznana komenda %02x", v);
+    default: error_report("epro10: unknown command %02x", v);
     }
 }
-static uint16_t dport(Epro *e, bool wr, uint16_t v, int n)   /* okno na pamiec karty */
+static uint16_t dport(Epro *e, bool wr, uint16_t v, int n)   /* window onto the card memory */
 {
     uint16_t r = 0;
     for (int i = 0; i < n; i++, e->host = step(e, e->host, 1)) { if (wr) e->ram[e->host & 0x7fff] = v >> i * 8; else r |= rb(e, e->host) << i * 8; }
@@ -131,7 +131,7 @@ static void ewrite(void *o, hwaddr a, uint64_t v, unsigned n)
     Epro *e = o;
     if (e->bank == 0 && e->mask & 0x10 && a >= 12) { dport(e, true, v, 2); if (n == 4) dport(e, true, v >> 16, 2); return; }
     if (e->bank == 0 && a >= 14) { dport(e, true, v, n); return; }
-    if (a == 0) { command(e, v); return; }   /* slowo pod rejestr 0: starszy bajt to rejestr statusu (zero) */
+    if (a == 0) { command(e, v); return; }   /* word to register 0: the high byte is the status register (zero) */
     for (int i = 0; i < n; i++) wr8(e, (a + i) & 15, v >> i * 8);
 }
 static const MemoryRegionOps eops = { .read = eread, .write = ewrite, .endianness = DEVICE_LITTLE_ENDIAN, .impl = { .min_access_size = 1, .max_access_size = 4 } };

@@ -1,4 +1,4 @@
-/* Minimalna karta ISA Plug and Play dla modeli testowych (jedna na maszyne), wg specyfikacji 1.0a. */
+/* Minimal ISA Plug and Play card for the test models (one per machine), following specification 1.0a. */
 typedef struct Pnp {
     MemoryRegion addr, data, rd; MemoryRegion *io; uint8_t res[128]; int len, ptr, bit, idx, key; uint8_t lfsr, reg, csn, st, cfg[256];
     bool flip, mapped; void (*activate)(void *o, bool on, uint16_t base, uint8_t irq); void *o;
@@ -46,7 +46,7 @@ static uint64_t pnp_read(void *o, hwaddr a, unsigned n)
 static const MemoryRegionOps pnp_aops = { .read = NULL, .write = pnp_waddr, .impl = { .max_access_size = 1 } };
 static const MemoryRegionOps pnp_dops = { .write = pnp_wdata, .impl = { .max_access_size = 1 } };
 static const MemoryRegionOps pnp_rops = { .read = pnp_read, .impl = { .max_access_size = 1 } };
-/* id: 4 bajty skompresowanego identyfikatora; zakres portow i maska IRQ jak w opisie zasobow karty */
+/* id: 4 bytes of the compressed identifier; port range and IRQ mask as in the card resource description */
 static void pnp_init(Pnp *p, ISADevice *d, const uint8_t *id, uint16_t lo, uint16_t hi, uint8_t step, uint8_t len, uint16_t irqs)
 {
     uint8_t c = 0x6a; int i, b;

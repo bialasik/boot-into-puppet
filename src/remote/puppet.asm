@@ -1,29 +1,36 @@
-; PUPPET.COM - agent zdalnego sterowania przez UDP.
+; PUPPET.COM - remote control agent over UDP.
 ;
-; Przejmuje INT 60h: odbiera ramki IP i ARP od prawdziwego sterownika, pakiety na swoj port zatrzymuje,
-; a reszte oddaje programom mTCP, ktore dalej widza zwykly packet driver. Opis protokolu: remote/PROTOKOL.md
+; Takes over INT 60h: receives IP and ARP frames from the real driver, keeps the packets for its own port
+; and hands the rest to mTCP programs, which still see an ordinary packet driver. Protocol: remote/PROTOCOL.md
+; Accepts commands from anyone on the internal network, that is from private IP addresses.
 ;
-; PUPPET      laduje agenta albo odswieza jego adres IP (z pliku %MTCPCFG%)
-; PUPPET /u   usuwa agenta z pamieci
+; PUPPET      loads the agent or refreshes its IP address (from the %MTCPCFG% file)
+; PUPPET /u   removes the agent from memory
 bits 16
 cpu 386
 org 100h
-VER     equ 1
+VER     equ 2
 PORT    equ 19930
 PORTBE  equ ((PORT & 0FFh) << 8) | (PORT >> 8)
-H       equ 42                          ; poczatek danych UDP w ramce
-DATA    equ H+24                        ; dane operacji
-XHDR    equ 26                          ; naglowek operacji INTR
-XMAX    equ 1100                        ; bufor danych INTR
+H       equ 42                          ; start of the UDP data in a frame
+SES     equ H+4                         ; header: 'PUP2', session, number, operation, status, data length
+SEQ     equ H+8
+OPC     equ H+12
+STA     equ H+13
+LEN     equ H+14
+HDR     equ 16
+DATA    equ H+HDR                       ; operation data
+XHDR    equ 26                          ; header of the INTR operation
+XMAX    equ 1100                        ; INTR data buffer
 FMAX    equ DATA+XHDR+XMAX
 RXMAX   equ 1514
-; stan operacji DOS-owej
+; state of the DOS operation
 D_NONE  equ 0
-D_WAIT  equ 1                           ; czeka na bezpieczny moment
+D_WAIT  equ 1                           ; waiting for a safe moment
 D_RUN   equ 2
-D_DONE  equ 3                           ; odpowiedz gotowa, niewyslana
-D_SENT  equ 4                           ; wyslana, trzymana na wypadek powtorzenia
-; status odpowiedzi
+D_DONE  equ 3                           ; reply ready, not sent
+D_SENT  equ 4                           ; sent, kept in case it is asked for again
+; reply status
 S_OK    equ 0
 S_PEND  equ 1
 S_BUSY  equ 2
@@ -43,7 +50,7 @@ i60go:  cmp  ah,2
 .pass:  inc  byte [cs:indrv]
         pushf
         call far [cs:old60]
-        dec  byte [cs:indrv]            ; INC i DEC nie ruszaja CF
+        dec  byte [cs:indrv]            ; INC and DEC leave CF alone
         call svcm
 .ret:   push bp
         mov  bp,sp
@@ -54,7 +61,7 @@ i60go:  cmp  ah,2
 .c:     or   byte [bp+6],1
         pop  bp
         iret
-.acc:   cmp  al,1                       ; access_type: IP i ARP obslugujemy sami
+.acc:   cmp  al,1                       ; access_type: we handle IP and ARP ourselves
         jne  .pass
         jcxz .all
         cmp  cx,2
@@ -77,7 +84,7 @@ i60go:  cmp  ah,2
         pop  bx
         clc
         jmp  .ret
-.all:   push bx                         ; dlugosc typu 0 = wszystkie ramki (tak robi mTCP): IP i ARP razem
+.all:   push bx                         ; type length 0 = all frames (mTCP does this): IP and ARP together
         xor  bx,bx
         cmp  dword [cs:client],0
         jne  .inuse
@@ -118,7 +125,7 @@ i60go:  cmp  ah,2
         stc
         jmp  .ret
 
-; ======================= odbior ramek (wolany przez sterownik) =======================
+; ======================= receiving frames (called by the driver) =======================
 rcv:    or   ax,ax
         jnz  .pkt
         cmp  byte [cs:inrcv],0
@@ -190,7 +197,7 @@ rcv:    or   ax,ax
         popf
         retf
 
-; CF=1: ramka dla agenta (albo odrzucona), CF=0: oddaj programowi
+; CF=1: frame for the agent (or dropped), CF=0: hand it to the program
 classify:
         mov  ax,[rxbuf+12]
         cmp  ax,0608h
@@ -203,25 +210,40 @@ classify:
         jne  .no
         cmp  byte [rxbuf+23],17
         jne  .no
-        test word [rxbuf+20],0FF3Fh     ; fragmenty
+        test word [rxbuf+20],0FF3Fh     ; fragments
         jnz  .no
         cmp  word [rxbuf+36],PORTBE
         jne  .no
-        cmp  dword [rxbuf+H],'PUP1'
+        cmp  dword [rxbuf+H],'PUP2'
         jne  .no
-        test byte [rxbuf],1             ; rozgloszenie sluzy do szukania agenta
+        test byte [rxbuf],1             ; broadcast is used to find the agent
         jnz  .me
         mov  eax,[myip]
         cmp  [rxbuf+30],eax
         jne  .no
-.me:    mov  ax,[rxbuf+H+22]
+.me:    mov  ax,[rxbuf+26]              ; sender: private addresses only
+        cmp  al,10
+        je   .lan
+        cmp  ax,192 | 168 << 8
+        je   .lan
+        cmp  ax,169 | 254 << 8
+        je   .lan
+        and  ah,0F0h
+        cmp  ax,172 | 16 << 8
+        jne  .eat
+.lan:   mov  ax,[rxbuf+LEN]
         cmp  ax,XHDR+XMAX
         ja   .eat
+        mov  cx,[rxbuf+38]              ; the UDP length must match, because the checksum depends on it
+        xchg cl,ch
+        sub  cx,8+HDR
+        cmp  cx,ax
+        jne  .eat
         add  ax,DATA
         cmp  ax,[rxlen]
         ja   .eat
         cmp  byte [fstate],0
-        jne  .eat                       ; zajety: druga strona powtorzy
+        jne  .eat                       ; busy: the other side will repeat
         mov  cx,ax
         mov  si,rxbuf
         mov  di,fbuf
@@ -237,14 +259,14 @@ classify:
         cmp  byte [arppend],0
         jne  .no
         mov  di,arpbuf
-        mov  si,rxbuf+22                ; do: MAC pytajacego
+        mov  si,rxbuf+22                ; to: the asker's MAC
         call .mac
         mov  si,mymac
         call .mac
         mov  si,rxbuf+12
         movsd
         movsd
-        mov  ax,0200h                   ; odpowiedz
+        mov  ax,0200h                   ; reply
         stosw
         mov  si,mymac
         call .mac
@@ -260,7 +282,7 @@ classify:
         movsw
         ret
 
-; ======================= przerwania =======================
+; ======================= interrupts =======================
 irqh:   inc  byte [cs:inisr]
         pushf
         call far [cs:oldirq]
@@ -287,7 +309,7 @@ i13:    inc  byte [cs:in13]
 i24:    mov  al,3
 i23:    iret
 
-; ======================= szybkie operacje: w kazdej chwili poza sterownikiem =======================
+; ======================= fast operations: any time outside the driver =======================
 svcm:   pushf
         cli
         cmp  byte [cs:fstate],0
@@ -296,9 +318,9 @@ svcm:   pushf
         jne  .w
         cmp  byte [cs:dstate],D_DONE
         jne  .x
-.w:     cmp  word [cs:indrv],0          ; indrv i inisr
+.w:     cmp  word [cs:indrv],0          ; indrv and inisr
         jne  .x
-        cmp  word [cs:insvc],0          ; insvc i inrcv
+        cmp  word [cs:insvc],0          ; insvc and inrcv
         jne  .x
         mov  byte [cs:insvc],1
         mov  [cs:svcsp],sp
@@ -322,10 +344,10 @@ svcm:   pushf
         mov  cx,60
         call send
         mov  byte [arppend],0
-.f:     mov  byte [left],8              ; kolejne zapytania moga przyjsc juz w trakcie wysylania
+.f:     mov  byte [left],8              ; more requests may arrive while we are sending
 .f1:    cmp  byte [fstate],0
         je   .d
-        mov  byte [fstate],2            ; 2 = w obrobce; reply zwalnia bufor przed wyslaniem
+        mov  byte [fstate],2            ; 2 = being processed; reply frees the buffer before sending
         call fast
         cmp  byte [fstate],2
         jne  .f2
@@ -347,7 +369,7 @@ svcm:   pushf
 .x:     popf
         ret
 
-; DS:SI = ramka, CX = dlugosc
+; DS:SI = frame, CX = length
 send:   cmp  cx,60
         jae  .n
         mov  cx,60
@@ -374,20 +396,27 @@ send:   cmp  cx,60
         jnz  .r
 .ok:    ret
 
-; BX = ramka z gotowym statusem i danymi: podpis, adresy, wyslanie
-reply:  or   byte [bx+H+20],80h
-        mov  cx,[bx+H+22]
-        push cx
-        add  cx,12
-        lea  si,[bx+H+12]
-        push bx
-        call mac
-        pop  bx
-        mov  eax,[tag]
-        mov  [bx+H+4],eax
-        mov  eax,[tag+4]
-        mov  [bx+H+8],eax
-        pop  cx
+; BX = frame, CX = UDP length -> AX = sum with the pseudo header (FFFFh: good). Changes CX, SI
+usum:   mov  si,cx
+        mov  byte [bx+si+34],0          ; pad an odd length
+        mov  ax,cx
+        xchg al,ah
+        add  ax,1100h                   ; protocol 17
+        adc  ax,0
+        inc  cx
+        shr  cx,1
+        lea  si,[bx+26]                 ; both IP addresses with UDP right behind them
+        add  cx,4                       ; CF=0
+.l:     adc  ax,[si]
+        inc  si
+        inc  si
+        loop .l
+        adc  ax,0
+        ret
+
+; BX = frame with status and data ready: addresses, checksums, send
+reply:  or   byte [bx+OPC],80h
+        mov  cx,[bx+LEN]
         mov  eax,[bx+6]                 ; Ethernet
         mov  [bx],eax
         mov  ax,[bx+10]
@@ -401,7 +430,7 @@ reply:  or   byte [bx+H+20],80h
         mov  eax,[myip]
         mov  [bx+26],eax
         mov  ax,cx
-        add  ax,20+8+24
+        add  ax,20+8+HDR
         xchg al,ah
         mov  [bx+16],ax
         inc  word [ipid]
@@ -423,14 +452,23 @@ reply:  or   byte [bx+H+20],80h
         not  ax
         mov  [bx+24],ax
         pop  cx
-        mov  ax,[bx+34]                 ; UDP, suma kontrolna 0 = brak (jest podpis)
+        mov  ax,[bx+34]                 ; UDP
         mov  [bx+36],ax
         mov  word [bx+34],PORTBE
         mov  ax,cx
-        add  ax,8+24
+        add  ax,8+HDR
         xchg al,ah
         mov  [bx+38],ax
         mov  word [bx+40],0
+        push cx
+        add  cx,8+HDR
+        call usum
+        pop  cx
+        not  ax
+        or   ax,ax
+        jnz  .u1
+        dec  ax                         ; 0 would mean no checksum
+.u1:    mov  [bx+40],ax
         add  cx,DATA
         mov  si,bx
         cmp  bx,fbuf
@@ -443,79 +481,109 @@ reply:  or   byte [bx+H+20],80h
         mov  byte [fstate],0
         jmp  send
 
-; ramka w fbuf: sprawdz podpis i wykonaj
+; frame in fbuf: verify the checksum and execute
 fast:   mov  bx,fbuf
-        mov  cx,[bx+H+22]
-        add  cx,12
-        lea  si,[bx+H+12]
-        call mac
-        mov  bx,fbuf
-        mov  eax,[tag]
-        cmp  eax,[bx+H+4]
-        jne  .ret
-        mov  eax,[tag+4]
-        cmp  eax,[bx+H+8]
-        jne  .ret
-        movzx di,byte [bx+H+20]
-        mov  byte [bx+H+21],S_OK
+        cmp  word [bx+40],0             ; the sender did not compute a checksum
+        je   .sum
+        mov  cx,[bx+LEN]
+        add  cx,8+HDR
+        call usum
+        inc  ax
+        jnz  .ret
+.sum:   movzx di,byte [bx+OPC]
+        mov  byte [bx+STA],S_OK
         or   di,di
         jz   hello
         cmp  di,NOPS
-        jae  .ret                       ; takze wlasne odpowiedzi odbite z powrotem
+        jae  .ret                       ; also our own replies bounced back
         mov  eax,[session]
-        cmp  eax,[bx+H+12]
+        cmp  eax,[bx+SES]
         je   .s1
-        mov  [bx+H+12],eax              ; dobry klucz, stara sesja (np. po restarcie)
+.sess:  mov  eax,[session]              ; old session (e.g. after a restart) or somebody else has taken over
+        mov  [bx+SES],eax
         mov  al,S_SESS
         jmp  status
-.s1:    mov  eax,[bx+H+16]
+.s1:    mov  eax,[bx+SEQ]
         cmp  di,OP_INTR
         je   .intr
         cmp  eax,[lastseq]
-        jb   .ret
         ja   .new
-        test byte [opflag+di],1         ; powtorzone zapytanie, ktorego nie wolno wykonac drugi raz
+        mov  si,peer
+        call from
+        jne  .sess
+        cmp  eax,[lastseq]
+        jb   .ret
+        test byte [opflag+di],1         ; repeated request that must not be executed twice
         jz   .new
         mov  eax,[lres]
         mov  [bx+DATA],eax
         mov  cx,4
         jmp  datalen
 .new:   mov  [lastseq],eax
+        mov  si,peer
+        call setfrom
         shl  di,1
         lea  si,[bx+DATA]
-        mov  cx,[bx+H+22]
+        mov  cx,[bx+LEN]
         jmp  [optab+di]
 .ret:   ret
 .intr:  cmp  byte [dstate],D_NONE
         je   .i1
-        cmp  eax,[dbuf+H+16]
+        cmp  eax,[dbuf+SEQ]
+        jne  .i1
+        mov  si,dpeer
+        call from
         jne  .i1
         mov  al,S_PEND
         cmp  byte [dstate],D_SENT
         jne  status
-        mov  byte [dstate],D_DONE       ; zgubiona odpowiedz: wyslij jeszcze raz
+        mov  byte [dstate],D_DONE       ; lost reply: send it again
         call undo
         ret
 .i1:    cmp  eax,[lastseq]
-        jbe  .ret
-        mov  al,S_BUSY
+        ja   .i3
+        mov  si,peer
+        call from
+        je   .ret
+        jmp  .sess
+.i3:    mov  al,S_BUSY
         cmp  byte [dstate],D_NONE
         je   .i2
         cmp  byte [dstate],D_SENT
         jne  status
 .i2:    mov  al,S_BAD
-        cmp  word [bx+H+22],XHDR
+        cmp  word [bx+LEN],XHDR
         jb   status
-        mov  eax,[bx+H+16]
+        mov  eax,[bx+SEQ]
         mov  [lastseq],eax
-        mov  cx,[bx+H+22]
+        mov  si,peer
+        call setfrom
+        mov  si,dpeer
+        call setfrom
+        mov  cx,[bx+LEN]
         add  cx,DATA
         mov  si,bx
         mov  di,dbuf
         rep  movsb
         mov  byte [dstate],D_WAIT
         ret
-; przed powtornym wyslaniem dbuf przywroc adresy nadawcy (reply je zamienia)
+; SI = remembered sender (address, port); ZF=1: frame BX is from them. Every controller numbers its own operations
+from:   push eax
+        mov  eax,[bx+26]
+        cmp  eax,[si]
+        jne  .r
+        mov  ax,[bx+34]
+        cmp  ax,[si+4]
+.r:     pop  eax
+        ret
+setfrom: push eax
+        mov  eax,[bx+26]
+        mov  [si],eax
+        mov  ax,[bx+34]
+        mov  [si+4],ax
+        pop  eax
+        ret
+; before sending dbuf again restore the sender's addresses (reply swaps them)
 undo:   mov  eax,[fbuf+6]
         mov  [dbuf+6],eax
         mov  ax,[fbuf+10]
@@ -526,9 +594,9 @@ undo:   mov  eax,[fbuf+6]
         mov  [dbuf+34],ax
         ret
 
-status: mov  [bx+H+21],al               ; sama odpowiedz ze statusem AL
+status: mov  [bx+STA],al               ; reply with just the status AL
         xor  cx,cx
-datalen: mov [bx+H+22],cx               ; odpowiedz z CX bajtami danych w fbuf
+datalen: mov [bx+LEN],cx               ; reply with CX bytes of data in fbuf
         jmp  reply
 
 OP_INTR equ 10
@@ -536,12 +604,12 @@ NOPS    equ 11
 optab   dw hello,o_peek,o_poke,o_port,o_keys,o_scan,o_stat,o_index,o_boot,o_cancel
 opflag  db 0,0,1,1,1,1,0,0,0,0,0
 
-hello:  mov  cx,[bx+H+22]
-        cmp  cx,8                       ; losowa liczba pytajacego wraca w odpowiedzi
+hello:  mov  cx,[bx+LEN]
+        cmp  cx,8                       ; the asker's random number goes back in the reply
         jne  .r
         lea  di,[bx+DATA+8]
         mov  eax,[session]
-        mov  [bx+H+12],eax
+        mov  [bx+SES],eax
         mov  si,info
         mov  cx,info.len
         rep  movsb
@@ -549,7 +617,7 @@ hello:  mov  cx,[bx+H+22]
         jmp  datalen
 .r:     ret
 
-; PEEK: seg, offset, dlugosc, krok(1/2), plaszczyzna VGA (FFh = zwykly odczyt)
+; PEEK: seg, offset, length, step(1/2), VGA plane (FFh = plain read)
 o_peek: cmp  cx,8
         jne  bad
         lodsw
@@ -560,7 +628,7 @@ o_peek: cmp  cx,8
         lodsw
         xchg ax,cx
         lodsw
-        xchg ax,dx                      ; DL = krok, DH = plaszczyzna
+        xchg ax,dx                      ; DL = step, DH = plane
         cmp  cx,XMAX
         ja   bad
         lea  di,[bx+DATA]
@@ -572,7 +640,7 @@ o_peek: cmp  cx,8
         mov  al,dh
         mov  dx,3CEh
         push ax
-        in   al,dx                      ; indeks programu
+        in   al,dx                      ; the program's index
         mov  [gci],al
         mov  al,4
         out  dx,al
@@ -615,13 +683,13 @@ o_peek: cmp  cx,8
 .e:     ret
 bad:    mov  al,S_BAD
         jmp  status
-; AX = FFFFh oznacza segment agenta
+; AX = FFFFh means the agent's segment
 segfix: cmp  ax,-1
         jne  .r
         mov  ax,cs
 .r:     ret
 
-; POKE: seg, offset, dane
+; POKE: seg, offset, data
 o_poke: sub  cx,4
         jb   bad
         lodsw
@@ -633,12 +701,12 @@ o_poke: sub  cx,4
         rep  movsb
         pop  es
 res0:   xor  eax,eax
-res:    mov  [lres],eax                 ; wynik 4 bajty, zapamietany na wypadek powtorzenia
+res:    mov  [lres],eax                 ; 4 byte result, remembered in case of a repeat
         mov  [bx+DATA],eax
         mov  cx,4
         jmp  datalen
 
-; PORT: rozmiar 1/2/4 (+80h = zapis), port, wartosc
+; PORT: size 1/2/4 (+80h = write), port, value
 o_port: cmp  cx,7
         jne  bad
         lodsb
@@ -672,7 +740,7 @@ o_port: cmp  cx,7
 .o4:    out  dx,eax
         jmp  res0
 
-; KEYS: slowa (kod klawisza * 256 + znak) do bufora BIOS; wynik = ile sie zmiescilo
+; KEYS: words (key code * 256 + character) into the BIOS buffer; result = how many fitted
 o_keys: shr  cx,1
         xor  bp,bp
         push es
@@ -688,7 +756,7 @@ o_keys: shr  cx,1
         jb   .w
         mov  dx,[es:80h]
 .w:     cmp  dx,[es:1Ah]
-        je   .e                         ; pelny
+        je   .e                         ; full
         lodsw
         mov  [es:di],ax
         mov  [es:1Ch],dx
@@ -700,10 +768,10 @@ o_keys: shr  cx,1
         movzx eax,bp
         jmp  res
 
-; SCAN: surowe kody przez kontroler klawiatury (komenda D2h), dla programow z wlasna obsluga INT 9
+; SCAN: raw codes through the keyboard controller (command D2h), for programs with their own INT 9 handler
 o_scan: xor  bp,bp
         jcxz .e
-.l:     mov  ah,3                       ; czekaj, az poprzedni kod zostanie odebrany
+.l:     mov  ah,3                       ; wait until the previous code has been taken
         call kbwait
         jc   .e
         cli
@@ -720,7 +788,7 @@ o_scan: xor  bp,bp
         call kbwait
 .e:     movzx eax,bp
         jmp  res
-kbwait: push cx                         ; az (port 64h & AH) = 0, najwyzej ok. 50 ms
+kbwait: push cx                         ; until (port 64h & AH) = 0, at most about 50 ms
         mov  cx,50000
 .w:     in   al,64h
         test al,ah
@@ -734,7 +802,7 @@ kbwait: push cx                         ; az (port 64h & AH) = 0, najwyzej ok. 5
         clc
         ret
 
-; STAT: czy komputer czeka na polecenie, co jest uruchomione
+; STAT: is the computer waiting for a command, what is running
 o_stat: lea  di,[bx+DATA]
         mov  eax,[cnt28]
         stosd
@@ -747,7 +815,7 @@ o_stat: lea  di,[bx+DATA]
         push es
         les  si,[indos]
         mov  dl,[es:si]                 ; InDOS
-        mov  dh,[es:si-1]               ; blad krytyczny
+        mov  dh,[es:si-1]               ; critical error
         pop  es
         mov  ax,dx
         stosw
@@ -756,7 +824,7 @@ o_stat: lea  di,[bx+DATA]
         stosw
         push bx
         push di
-        mov  ah,51h                     ; nie uzywa stosow DOS-a, wolno zawsze
+        mov  ah,51h                     ; does not use the DOS stacks, always allowed
         int  21h
         pop  di
         xchg ax,bx
@@ -766,17 +834,17 @@ o_stat: lea  di,[bx+DATA]
         push cs
         pop  es
         stosw
-        mov  eax,[dbuf+H+16]
+        mov  eax,[dbuf+SEQ]
         stosd
         mov  cx,18
         jmp  datalen
 
-; INDEX: port indeksu, pierwszy, ile - rejestry VGA (CRTC, sekwencer, GC) z przywroceniem indeksu
+; INDEX: index port, first, count - VGA registers (CRTC, sequencer, GC), restoring the index
 o_index: cmp cx,4
         jne  bad
         lodsw
         xchg ax,dx
-        lodsw                           ; AL = pierwszy, AH = ile
+        lodsw                           ; AL = first, AH = count
         movzx cx,ah
         lea  di,[bx+DATA]
         push cx
@@ -801,11 +869,11 @@ o_index: cmp cx,4
 .e:     pop  cx
         jmp  datalen
 
-; BOOT: 0 = szybki restart, 1 = z testem pamieci
+; BOOT: 0 = quick restart, 1 = with the memory test
 o_boot: push word [si]
         xor  cx,cx
         call datalen
-        mov  cx,3000                    ; chwila na wyslanie odpowiedzi
+        mov  cx,3000                    ; a moment to send the reply
 .w:     mov  dx,50
 .w1:    in   al,61h
         dec  dx
@@ -842,7 +910,7 @@ o_cancel:
         mov  cx,2
         jmp  datalen
 
-; ======================= operacje przez DOS i BIOS: tylko w bezpiecznej chwili =======================
+; ======================= operations through DOS and BIOS: only at a safe moment =======================
 dosm:
 .int28: pushf
         cli
@@ -859,7 +927,7 @@ dosm:
         jne  .x
         cmp  word [cs:insvc],0
         jne  .x
-        cmp  word [cs:in13],0           ; in13 i dosrun
+        cmp  word [cs:in13],0           ; in13 and dosrun
         jne  .x
         push es
         push bx
@@ -870,7 +938,7 @@ dosm:
         jne  .no
         or   al,al
         jnz  .yes
-        mov  al,0Bh                     ; czy trwa obsluga innego przerwania sprzetowego
+        mov  al,0Bh                     ; is another hardware interrupt being serviced?
         out  20h,al
         out  0A0h,al
         jmp  short $+2
@@ -955,18 +1023,18 @@ dosm:
         pop  es
         jmp  .x
 
-; INTR: numer, 0, wynik seg:off, ile bajtow wyniku, rejestry AX BX CX DX SI DI BP DS ES, dane
+; INTR: number, 0, result seg:off, result byte count, registers AX BX CX DX SI DI BP DS ES, data
 X       equ dbuf+DATA
 intr:   mov  al,[X]
         mov  [.n],al
-        mov  ah,[X+9]                   ; AH zadania
+        mov  ah,[X+9]                   ; AH of the request
         cmp  al,20h
         je   .bad
         cmp  al,27h
         je   .bad
         cmp  al,21h
         jne  .ok
-        cmp  ah,0Ch                     ; funkcje konsoli i konczace program rozwalilyby DOS
+        cmp  ah,0Ch                     ; console functions and ones that end the program would break DOS
         jbe  .bad
         cmp  ah,31h
         je   .bad
@@ -1023,99 +1091,23 @@ intr:   mov  al,[X]
         push cs
         pop  ds
         add  cx,XHDR
-        mov  [dbuf+H+22],cx
-        mov  byte [dbuf+H+21],S_OK
+        mov  [dbuf+LEN],cx
+        mov  byte [dbuf+STA],S_OK
         ret
-.bad:   mov  byte [dbuf+H+21],S_BAD
-        mov  word [dbuf+H+22],0
-        ret
-
-; ======================= Chaskey-12: DS:SI = dane, CX = dlugosc (>0) -> [tag] =======================
-mac:    push cx
-        mov  bp,cx
-        mov  eax,[key]
-        mov  ebx,[key+4]
-        mov  ecx,[key+8]
-        mov  edx,[key+12]
-.blk:   cmp  bp,16
-        jbe  .last
-        xor  eax,[si]
-        xor  ebx,[si+4]
-        xor  ecx,[si+8]
-        xor  edx,[si+12]
-        add  si,16
-        sub  bp,16
-        call .perm
-        jmp  .blk
-.last:  mov  [tag],eax
-        mov  [tag+4],ebx
-        mov  [tag+8],ecx
-        mov  [tag+12],edx
-        xor  eax,eax                    ; ostatni blok, dopelniony 1000...
-        mov  di,lastb
-        stosd
-        stosd
-        stosd
-        stosd
-        mov  di,lastb
-        mov  cx,bp
-        rep  movsb
-        mov  si,key1
-        cmp  bp,16
-        je   .full
-        mov  byte [di],1
-        mov  si,key2
-.full:  mov  eax,[tag]
-        mov  ebx,[tag+4]
-        mov  ecx,[tag+8]
-        mov  edx,[tag+12]
-        xor  eax,[lastb]
-        xor  ebx,[lastb+4]
-        xor  ecx,[lastb+8]
-        xor  edx,[lastb+12]
-        call .sub
-        call .perm
-        call .sub
-        mov  [tag],eax
-        mov  [tag+4],ebx
-        mov  [tag+8],ecx
-        mov  [tag+12],edx
-        pop  cx
-        ret
-.sub:   xor  eax,[si]
-        xor  ebx,[si+4]
-        xor  ecx,[si+8]
-        xor  edx,[si+12]
-        ret
-.perm:  mov  di,12
-.r:     add  eax,ebx
-        rol  ebx,5
-        xor  ebx,eax
-        rol  eax,16
-        add  ecx,edx
-        rol  edx,8
-        xor  edx,ecx
-        add  eax,edx
-        rol  edx,13
-        xor  edx,eax
-        add  ecx,ebx
-        rol  ebx,7
-        xor  ebx,ecx
-        rol  ecx,16
-        dec  di
-        jnz  .r
+.bad:   mov  byte [dbuf+STA],S_BAD
+        mov  word [dbuf+LEN],0
         ret
 
-; ======================= dane rezydentne =======================
+; ======================= resident data =======================
 align 4
 old60   dd 0
 oldirq  dd 0
 old08   dd 0
 old28   dd 0
 old13   dd 0
-client  dd 0,0                          ; odbiorcy IP i ARP zarejestrowani przez programy
+client  dd 0,0                          ; IP and ARP receivers registered by programs
 hnd     dw 0,0
-indrv   db 0                            ; pary bajtow sprawdzane razem jako slowo
+indrv   db 0                            ; pairs of bytes tested together as a word
 inisr   db 0
 insvc   db 0
 inrcv   db 0
@@ -1139,12 +1131,9 @@ svcsp   dd 0
 dossp   dd 0
 lres    dd 0
 cnt28   dd 0
-key     times 4 dd 0
-key1    times 4 dd 0
-key2    times 4 dd 0
-tag     times 4 dd 0
-lastb   times 4 dd 0
-info:                                   ; tresc odpowiedzi HELLO
+peer    times 6 db 0                    ; who executed the last operation
+dpeer   times 6 db 0                    ; who ordered the current INTR operation
+info:                                   ; contents of the HELLO reply
 session dd 0
 lastseq dd 0
         db   VER
@@ -1152,23 +1141,20 @@ nicirq  db 0FFh
 mymac   times 6 db 0
 myip    dd 0
 myseg   dw 0
-        dw   X+XHDR                     ; adres bufora danych INTR
+        dw   X+XHDR                     ; address of the INTR data buffer
         dw   dta
         dw   XMAX
 indos   dd 0
 tmpdir  times 64 db 0
 .end:
 info.len equ $-info
-; --- bufory; sa w pliku jako zera, zeby kod ladujacy lezal za nimi i nie zostal nadpisany odebrana ramka ---
+; --- buffers; stored in the file as zeros so that the loading code lies behind them and is not overwritten by a received frame ---
 align 4, db 0
 dta     times 128 db 0
-        times 2 db 0                    ; (bufor + H + 12) podzielne przez 4: szybszy podpis
 rxbuf   times RXMAX db 0
 align 4, db 0
-        times 2 db 0
 fbuf    times FMAX+2 db 0
 align 4, db 0
-        times 2 db 0
 dbuf    times FMAX+2 db 0
 txbuf   times FMAX+2 db 0
 arpbuf  times 60 db 0

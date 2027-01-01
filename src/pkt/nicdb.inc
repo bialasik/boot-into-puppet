@@ -1,4 +1,4 @@
-; nicdb.inc - baza kart. Kody w szablonach: 1=IRQ, 2=I/O, 3=segment pamieci, 4=adres PCI, 5=DMA, 6=gniazdo EISA
+; nicdb.inc - card database. Codes in the templates: 1=IRQ, 2=I/O, 3=memory segment, 4=PCI address, 5=DMA, 6=EISA slot
 t_c90x  db 'C90XPKT 0x60 /d:',4,0
 t_c59x  db 'C59XPKT 0x60 /d:',4,0
 t_c59e  db 'C59XPKT 0x60 /s:',6,0
@@ -21,8 +21,38 @@ t_wd    db 'SMC_WD 0x60 ',1,' 0x',2,' 0x',3,0
 t_3c509 db '3C509 0x60',0
 t_3c503 db '3C503 0x60 ',1,' 0x',2,0
 t_exp16 db 'EXP16 0x60',0
+t_fea   db 'FEAPKT 0x60',0
+t_eep10 db 'EEP10PKT 0x60',0
+t_mylex db 'MYLEX 0x60',0
+t_es32  db 'ES3210 0x60 ',1,' 0x',2,' 0x',3,0
+t_8232  db 'PKT8232 0x60',0
+t_9232  db 'PKT9232 0x60',0
+t_smc8  db 'PKT8000 0x60 0x',2,0
+t_lan595 db 'LAN595 0x60 ',1,' 0x',2,0
+t_at15  db 'AT1500 0x60 0x',2,0
+t_at17  db 'AT1700 0x60 0x',2,0
+t_dk65  db 'DK86965 0x60',0
+t_hp    db 'HPPCLAN 0x60 ',1,' 0x',2,0
+t_hpp   db 'HPPCLANP 0x60 0x',2,0
+t_ni50  db 'NI5010 0x60 ',1,' 0x',2,0
+t_ni52  db 'NI5210 0x60 ',1,' 0x',2,' 0x',3,0
+t_ni65  db 'NI6510 0x60 ',1,' 0x',2,0
+t_att   db 'ATT 0x60 ',1,' 0x',2,' 0x',3,0
+t_depca db 'DEPCA 0x60 ',1,' 0x',2,' 0x',3,0
+t_et16  db 'ETHIIE 0x60 ',1,' 0x',2,0
+t_3c501 db '3C501 0x60 ',1,' 0x',2,0
+t_3c505 db '3C505 0x60 ',1,' 0x',2,0
+t_3c507 db '3C507 0x60 0x',2,0
+t_znote db 'ZNOTE 0x60',0
+t_ne2mc db 'NE2 0x60',0
+t_3c523 db '3C523 0x60',0
+t_ni92  db 'NI9210 0x60',0
+t_ubps2 db 'UBNICPS2 0x60',0
+t_hpmc  db 'HPPCLAN 0x60',0
+t_wdmc  db 'SMC_WD 0x60',0
+t_tiara db 'TIARA 0x60',0
 
-%macro PCI 4                            ; producent, urzadzenie, szablon (0 = brak sterownika), nazwa
+%macro PCI 4                            ; vendor, device, template (0 = no driver), name
         dw %1,%2,%3,%4
 %endmacro
 pcitab:
@@ -91,7 +121,7 @@ pcitab:
 %assign D D+1
 %endrep
         PCI V,107Ch,t_e1000,n_p1000
-        PCI V,1009h,t_e1int,n_p1000f        ; swiatlowod: tylko sterownik Intela
+        PCI V,1009h,t_e1int,n_p1000f        ; fibre: only Intel's driver
         PCI V,1011h,t_e1int,n_p1000f
         PCI V,1000h,0,n_p1000f
         PCI V,1001h,0,n_p1000f
@@ -125,6 +155,10 @@ pcitab:
         PCI 1282h,9102h,t_dm,n_dm
         PCI 1282h,9100h,t_dm,n_dm
         PCI 1282h,9009h,t_dm,n_dm
+        PCI 1516h,0800h,t_fea,n_myson
+        PCI 1516h,0803h,t_fea,n_myson
+        PCI 1516h,0891h,t_fea,n_myson
+        PCI 8086h,1226h,t_eep10,n_pro10p
         PCI 1106h,3043h,0,n_rhine
         PCI 1106h,3053h,0,n_rhine
         PCI 1106h,3065h,0,n_rhine
@@ -147,13 +181,35 @@ pcitab:
         PCI 1186h,1002h,0,n_sund
         PCI 1050h,0840h,0,n_w840
         dw 0
-eisatab:                                ; producent, produkt (bajty jak w portach nC80h), szablon, nazwa
+eisatab:                                ; manufacturer, product (bytes as in ports nC80h), template, name
         dw 6D50h,2059h,t_c59e,n_c592
         dw 6D50h,7059h,t_c59e,n_c597
         dw 6D50h,9050h,t_3c509,n_3c579
+        dw 9835h,1000h,t_mylex,n_mylex
+        dw 2949h,0101h,t_es32,n_es32
+        dw 2949h,0201h,t_es32,n_es32
+        dw 0A34Dh,1080h,t_8232,n_8232
+        dw 0A34Dh,10A0h,t_9232,n_9232
+        dw 0CC3Ah,0118h,0,n_ne3210
         dw 0
-pnptab:                                 ; 4 bajty skompresowanego ID, szablon, nazwa
-        db 41h,0D0h,80h,0D6h            ; PNP80D6 (zgodna z NE2000)
+mcatab:                                 ; adapter number, template, name
+        dw 7154h,t_ne2mc,n_ne2mc
+        dw 6042h,t_3c523,n_3c523
+        dw 0FDFh,t_ni92,n_ni92
+        dw 0EFF5h,t_ubps2,n_ubps2
+        dw 63CAh,t_hpmc,n_hpmc
+        dw 6001h,t_tiara,n_tiara
+        dw 6FC0h,t_wdmc,n_wdmc
+        dw 6FC1h,t_wdmc,n_wdmc
+        dw 6FC2h,t_wdmc,n_wdmc
+        dw 61C8h,t_wdmc,n_wdmc
+        dw 61C9h,t_wdmc,n_wdmc
+        dw 0EFE5h,t_wdmc,n_wdmc
+        dw 0EFD4h,t_wdmc,n_wdmc
+        dw 0EFD5h,t_wdmc,n_wdmc
+        dw 0
+pnptab:                                 ; 4 bytes of the compressed ID, template, name
+        db 41h,0D0h,80h,0D6h            ; PNP80D6 (NE2000 compatible)
         dw t_ne2,n_nepnp
         db 4Ah,8Ch,80h,19h              ; RTL8019
         dw t_ne2,n_8019
@@ -162,7 +218,7 @@ pnptab:                                 ; 4 bajty skompresowanego ID, szablon, n
         db 04h,96h,55h,0AAh             ; ADV55AA (PCnet-ISA+)
         dw t_pcpnp,n_pcisa
         db 4Dh,0A3h,84h,16h             ; SMC8416 (EtherEZ)
-        dw 0,n_ultra
+        dw t_smc8,n_ultra
         db 25h,0D4h,10h,30h             ; INT1030 (PRO/10+)
         dw t_epro,n_pro10
         db 50h,6Dh,50h,51h              ; TCM5051 (3C515)
@@ -183,7 +239,7 @@ n_c597  db '3Com 3C597 (EISA)',0
 n_p100  db 'Intel PRO/100',0
 n_pich  db 'Intel PRO/100 VE/VM',0
 n_p1000 db 'Intel PRO/1000',0
-n_p1000f db 'Intel PRO/1000 (swiatlowod)',0
+n_p1000f db 'Intel PRO/1000 (fibre)',0
 n_c515  db '3Com 3C515 (ISA)',0
 n_8139  db 'Realtek RTL8139',0
 n_8029  db 'Realtek RTL8029',0
@@ -206,6 +262,35 @@ n_3c579 db '3Com 3C579 (EISA)',0
 n_3c503 db '3Com 3C503 EtherLink II',0
 n_exp16 db 'Intel EtherExpress 16',0
 n_pro10 db 'Intel EtherExpress PRO/10 (ISA)',0
+n_myson db 'Myson MTD800',0
+n_pro10p db 'Intel EtherExpress PRO/10 (PCI)',0
+n_mylex db 'Mylex LNE390 (EISA)',0
+n_es32  db 'Racal-Interlan ES3210 (EISA)',0
+n_8232  db 'SMC Elite32C Ultra (EISA)',0
+n_9232  db 'SMC EtherPower 9232 (EISA)',0
+n_ne3210 db 'Novell NE3210 (EISA)',0
+n_at17  db 'Allied Telesis AT1700',0
+n_dk65  db 'Fujitsu MB86965',0
+n_et16i db 'ICL EtherTeam16i',0
+n_hp    db 'HP PC LAN',0
+n_hpp   db 'HP PC LAN Plus',0
+n_ni50  db 'Racal-Interlan NI5010',0
+n_ni52  db 'Racal-Interlan NI5210',0
+n_ni65  db 'Racal-Interlan NI6510',0
+n_att   db 'ATT StarLAN/EN100',0
+n_depca db 'DEC DEPCA/EtherWORKS',0
+n_et16  db 'ICL EtherTeam16',0
+n_3c501 db '3Com 3C501 EtherLink',0
+n_3c505 db '3Com 3C505 EtherLink Plus',0
+n_3c507 db '3Com 3C507 EtherLink 16',0
+n_znote db 'Zenith Z-Note',0
+n_ne2mc db 'NE/2 (MCA)',0
+n_3c523 db '3Com 3C523 EtherLink/MC',0
+n_ni92  db 'Racal-Interlan NI9210 (MCA)',0
+n_ubps2 db 'Ungermann-Bass NIC/ps2 (MCA)',0
+n_hpmc  db 'HP 27246 (MCA)',0
+n_tiara db 'Tiara LANCard (MCA)',0
+n_wdmc  db 'SMC/WD (MCA)',0
 n_rhine db 'VIA Rhine',0
 n_epic  db 'SMC EtherPower II (EPIC)',0
 n_sis   db 'SiS 900',0

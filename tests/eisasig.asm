@@ -1,4 +1,4 @@
-; EISASIG - wpisuje podpis 'EISA' pod F000:FFD9, jak w BIOS-ie plyty EISA (tylko QEMU i440FX, tylko do testow)
+; EISASIG - writes the 'EISA' signature at F000:FFD9, as in the BIOS of an EISA board (QEMU i440FX only, for tests only)
 bits 16
 cpu 386
 org 100h
@@ -7,7 +7,7 @@ org 100h
         mov  di,58h
         int  1Ah
         push ecx
-        or   ecx,3000h                  ; PAM0: F0000-FFFFF do zapisu
+        or   ecx,3000h                  ; PAM0: F0000-FFFFF writable
         mov  ax,0B10Dh
         int  1Ah
         mov  ax,0F000h

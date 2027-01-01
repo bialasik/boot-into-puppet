@@ -1,4 +1,4 @@
-; pci.inc - PCI BIOS (czesc nierezydentna). [pcibdf] = bus/dev/fn
+; pci.inc - PCI BIOS (non-resident part). [pcibdf] = bus/dev/fn
 pci_rd8:  mov ax,0B108h
           jmp short pci_call
 pci_rd16: mov ax,0B109h
@@ -10,7 +10,7 @@ pci_wr8:  mov ax,0B10Bh
 pci_wr16: mov ax,0B10Ch
           jmp short pci_call
 pci_wr32: mov ax,0B10Dh
-pci_call: push bx                       ; DI = rejestr, (E)CX = dane
+pci_call: push bx                       ; DI = register, (E)CX = data
         push di
         mov  bx,[pcibdf]
         int  1Ah
@@ -29,7 +29,7 @@ pci_check:
         ret
 .no:    stc
         ret
-; Szuka karty nr [cardno] z tablicy pcitab (dw vendor,device,flagi,nazwa; 0 konczy). BX = wpis.
+; Finds card number [cardno] from the pcitab table (dw vendor,device,flags,name; 0 ends it). BX = entry.
 pci_find:
         mov  bx,pcitab
         mov  byte [seen],0
@@ -49,7 +49,7 @@ pci_find:
         jc   .nx
         or   ah,ah
         jnz  .nx
-        cmp  word [wantbdf],-1          ; /d: dokladnie ta karta
+        cmp  word [wantbdf],-1          ; /d: exactly this card
         je   .cnt
         cmp  dx,[wantbdf]
         je   .hit
@@ -68,7 +68,7 @@ pci_find:
         ret
 .no:    stc
         ret
-; Wybudza karte (D0), wlacza I/O i bus mastering niezaleznie od BIOS-u; ustawia [io] i [irq].
+; Wakes the card (D0), enables I/O and bus mastering whatever the BIOS did; sets [io] and [irq].
 pci_setup:
         mov  di,10h
         mov  si,pcisave
@@ -105,12 +105,12 @@ pci_setup:
         call pci_rd16
         test cl,3
         jz   .d0
-        and  cx,0FEFCh                  ; D0, bez PME
+        and  cx,0FEFCh                  ; D0, no PME
         or   ch,80h
         call pci_wr16
         mov  cx,20
         call delay_ms
-        mov  di,10h                     ; przejscie D3->D0 kasuje konfiguracje
+        mov  di,10h                     ; the D3->D0 transition clears the configuration
         mov  si,pcisave
 .r:     mov  ecx,[si]
         call pci_wr32
@@ -145,14 +145,14 @@ pci_setup:
         mov  eax,[pcisave+IOBAR*4]
         test al,1
         jz   .noio
-%else                                   ; detektor: pierwszy zakres I/O karty
+%else                                   ; detector: first I/O range of the card
         mov  si,pcisave
 .bar:   lodsd
         test al,1
         jnz  .iob
         cmp  si,pcisave+24
         jb   .bar
-%ifdef IOOPT                            ; porty nie sa konieczne
+%ifdef IOOPT                            ; ports are not required
         xor  ax,ax
         jmp  .ioset
 %endif
@@ -166,7 +166,7 @@ pci_setup:
 .ioset: mov  [io],ax
         mov  al,[irq]
         dec  al
-        cmp  al,15                      ; dozwolone 1..15
+        cmp  al,15                      ; 1..15 allowed
         jae  .noirq
         clc
         ret

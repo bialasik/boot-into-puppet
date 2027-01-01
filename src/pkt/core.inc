@@ -1,13 +1,13 @@
-; core.inc - wspolny rdzen packet driverow Puppet (czesc rezydentna)
-; Karta dostarcza (rezydentnie): hw_irqcheck, hw_isr, hw_txwait, hw_txgo, hw_setmode, hw_stop
-; oraz stale: DRVNAME, DRVTYPE, TXBUF. Konwencja: DS=ES=CS, DF=0.
+; core.inc - shared core of the Puppet packet drivers (resident part)
+; The card supplies (resident): hw_irqcheck, hw_isr, hw_txwait, hw_txgo, hw_setmode, hw_stop
+; and the constants DRVNAME, DRVTYPE, TXBUF. Convention: DS=ES=CS, DF=0.
 bits 16
 cpu 386
 MAXH      equ 8
-H_LEN     equ 1                 ; struktura uchwytu (16 B): used, typelen, recv(4), type(10)
+H_LEN     equ 1                 ; handle structure (16 B): used, typelen, recv(4), type(10)
 H_RECV    equ 2
 H_TYPE    equ 6
-; ramka po pushad/push ds/push es
+; stack frame after pushad/push ds/push es
 F_ES      equ 0
 F_DS      equ 2
 F_DI      equ 4
@@ -68,15 +68,15 @@ f_bad:  mov  dh,E_CMD
 f_reset:clc
         ret
 f_info: mov  word [bp+F_BX],1
-        mov  word [bp+F_CX],0100h       ; klasa 1 (Ethernet), numer 0
+        mov  word [bp+F_CX],0100h       ; class 1 (Ethernet), number 0
         mov  word [bp+F_DX],DRVTYPE
         mov  word [bp+F_SI],drvname
         mov  [bp+F_DS],cs
-        mov  byte [bp+F_AX],2           ; podstawowe + rozszerzone
+        mov  byte [bp+F_AX],2           ; basic + extended
         clc
         ret
 
-; BX z ramki -> DI = struktura uchwytu
+; BX from the frame -> DI = handle structure
 gethandle:
         mov  bx,[bp+F_BX]
         cmp  bx,MAXH
@@ -107,22 +107,22 @@ f_access:
         jne  .err
 .t:     mov  dh,E_BADTYPE
         mov  dx,[bp+F_CX]
-        mov  cx,dx                      ; CX = dlugosc typu
+        mov  cx,dx                      ; CX = type length
         mov  dh,E_BADTYPE
         cmp  cx,8
         ja   .err
-        mov  es,[bp+F_DS]               ; ES:SI = typ wolajacego
+        mov  es,[bp+F_DS]               ; ES:SI = caller's type
         mov  si,[bp+F_SI]
         pushf
         cli
-        xor  bx,bx                      ; wolny uchwyt
+        xor  bx,bx                      ; free handle
         mov  di,handles
         mov  ax,MAXH
 .scan:  cmp  byte [di],0
         jne  .used
         mov  bx,di
         jmp  .nx
-.used:  push cx                         ; kolizja, gdy wspolny prefiks jest rowny
+.used:  push cx                         ; conflict when the common prefix is equal
         push si
         push di
         cmp  cl,[di+H_LEN]
@@ -190,10 +190,10 @@ f_send: mov  cx,[bp+F_CX]
         cmp  byte [txbusy],0
         jne  .bad
         inc  byte [txbusy]
-        test byte [bp+F_FL+1],2         ; przerwania jak u wolajacego
+        test byte [bp+F_FL+1],2         ; interrupts as the caller had them
         jz   .ni
         sti
-.ni:    call hw_txwait                  ; bufor nadawczy wolny?
+.ni:    call hw_txwait                  ; transmit buffer free?
         push cs
         pop  es
         mov  cx,[bp+F_CX]
@@ -209,7 +209,7 @@ f_send: mov  cx,[bp+F_CX]
         pop  ds
         cmp  cx,60
         jae  .len
-        mov  di,TXBUF                   ; dopelnienie zerami do 60 B
+        mov  di,TXBUF                   ; pad with zeros to 60 B
         add  di,cx
         neg  cx
         add  cx,60
@@ -273,7 +273,7 @@ f_stats:mov  word [bp+F_SI],stats
 f_term: call gethandle
         jc   .r
         push di
-        mov  di,handles                 ; tylko gdy nikt inny nie korzysta
+        mov  di,handles                 ; only when nobody else is using it
         mov  cx,MAXH
         xor  ax,ax
 .cnt:   add  al,[di]
@@ -288,7 +288,7 @@ f_term: call gethandle
         mov  ax,cs
         mov  bl,[intno]
         shl  bx,2
-        cmp  [es:bx+2],ax               ; wektory nadal nasze?
+        cmp  [es:bx+2],ax               ; are the vectors still ours?
         jne  .err
         mov  si,bx
         mov  bx,[irqvec]
@@ -332,7 +332,7 @@ maskirq:mov  cl,[irq]
         out  dx,al
         ret
 
-; --- przerwanie karty -------------------------------------------------------
+; --- card interrupt ---------------------------------------------------------
 irq_entry:
         pushad
         push ds
@@ -343,7 +343,7 @@ irq_entry:
         mov  es,ax
         cmp  byte [inisr],0
         jne  .other
-        call hw_irqcheck                ; CF=1: to nie nasza karta (linia dzielona)
+        call hw_irqcheck                ; CF=1: not our card (shared line)
         jc   .other
         inc  byte [inisr]
         mov  [savsp],sp
@@ -371,7 +371,7 @@ irq_entry:
         popad
         jmp  far [cs:oldirq]
 
-; Oddaje ramke odbiorcy. SI=bufor w naszym segmencie, CX=dlugosc. Niszczy rejestry poza BX,BP,DS,ES.
+; Hands a frame to the receiver. SI=buffer in our segment, CX=length. Destroys registers except BX,BP,DS,ES.
 deliver:
         push bx
         push bp
@@ -388,7 +388,7 @@ deliver:
         movzx cx,byte [di+H_LEN]
         add  si,12
         add  di,H_TYPE
-        cmp  cx,cx                      ; ZF=1 takze dla dlugosci 0
+        cmp  cx,cx                      ; ZF=1 also for length 0
         repe cmpsb
         pop  di
         pop  si
@@ -405,7 +405,7 @@ deliver:
         push si
         push cx
         push bx
-        xor  ax,ax                      ; 1. wywolanie: popros o bufor
+        xor  ax,ax                      ; 1st call: ask for a buffer
         call far [cs:upcall]
         cld
         pop  bx
@@ -428,7 +428,7 @@ deliver:
         pop  si
         push es
         pop  ds
-        mov  ax,1                       ; 2. wywolanie: ramka skopiowana
+        mov  ax,1                       ; 2nd call: frame copied
         call far [cs:upcall]
         cld
 .out:   mov  ax,cs

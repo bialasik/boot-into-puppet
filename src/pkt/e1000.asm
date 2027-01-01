@@ -1,12 +1,12 @@
-; E1000P - packet driver dla Intel PRO/1000 (82543, 82544, 82540, 82545, 82546, 82541, 82547; miedz; PCI)
-; Rejestry przez porty IOADDR/IODATA; gdy karta ich nie ma (82543) albo nie dzialaja - przez pamiec
-; powyzej 1 MB, z segmentem FS poszerzanym do 4 GB na czas kazdego dostepu.
+; E1000P - packet driver for the Intel PRO/1000 (82543, 82544, 82540, 82545, 82546, 82541, 82547; copper; PCI)
+; Registers through the IOADDR/IODATA ports; when the card has none (82543) or they do not work, through memory
+; above 1 MB, with the FS segment extended to 4 GB for the duration of each access.
 %define DRVNAME 'Intel PRO/1000'
 %define DRVTYPE 0x72
 %define IOOPT
 %define PCICMD 7
 %define MMIO
-NRING     equ 8                 ; po 8 deskryptorow (najmniejszy dozwolony pierscien, 128 B)
+NRING     equ 8                 ; 8 descriptors each (smallest ring allowed, 128 B)
 TXRING    equ 0C00h
 RXRING    equ TXRING+NRING*16
 TXBUF     equ RXRING+NRING*16
@@ -36,7 +36,7 @@ R_MANC    equ 5820h
 TCTL_ON   equ 010400FAh         ; EN, PSP, CT=15, COLD=64, RTLC
 INTS      equ 0D0h              ; RXT0 | RXO | RXDMT0
 
-; BX = rejestr, EAX = wartosc; zachowuja pozostale
+; BX = register, EAX = value; the others are preserved
 rd:     pushf
         cli
         cmp  byte [mmio],0
@@ -85,7 +85,7 @@ wr:     pushf
         pop  fs
         popf
         ret
-flat:   push eax                ; FS = cale 4 GB od zera; przerwania sa wylaczone
+flat:   push eax                ; FS = all 4 GB from zero; interrupts are off
         sgdt [oldgdt]
         o32  lgdt [gdtr]
         mov  eax,cr0
@@ -103,7 +103,7 @@ flat:   push eax                ; FS = cale 4 GB od zera; przerwania sa wylaczon
         pop  eax
         ret
 
-hw_irqcheck:                    ; odczyt ICR kasuje przyczyny i zwalnia linie
+hw_irqcheck:                    ; reading ICR clears the causes and releases the line
         mov  bx,R_ICR
         call rd
         cmp  eax,-1
@@ -117,12 +117,12 @@ hw_isr: mov  bp,64
 .l:     mov  bx,[rxcur]
         test byte [bx+12],1     ; DD
         jz   .end
-        test byte [bx+12],2     ; cala ramka w jednym buforze
+        test byte [bx+12],2     ; whole frame in one buffer
         jz   .bad
         cmp  byte [bx+13],0
         jne  .bad
         mov  cx,[bx+8]
-        sub  cx,4               ; bez CRC
+        sub  cx,4               ; without the CRC
         cmp  cx,14
         jb   .bad
         cmp  cx,1514
@@ -133,7 +133,7 @@ hw_isr: mov  bp,64
 .bad:   inc  dword [st_ine]
 .next:  mov  bx,[rxcur]
         call rxarm
-        mov  ax,bx              ; oddaj karcie ten deskryptor
+        mov  ax,bx              ; give this descriptor back to the card
         sub  ax,RXRING
         shr  ax,4
         add  bx,16
@@ -146,11 +146,11 @@ hw_isr: mov  bp,64
         call wr
         dec  bp
         jnz  .l
-        mov  bx,R_ICS           ; duzo ruchu: dokoncz w nastepnym przerwaniu
+        mov  bx,R_ICS           ; heavy traffic: finish in the next interrupt
         mov  eax,80h
         jmp  wr
 .end:   ret
-rxbuf:  mov  ax,bx              ; BX = deskryptor -> SI = bufor
+rxbuf:  mov  ax,bx              ; BX = descriptor -> SI = buffer
         sub  ax,RXRING
         imul si,ax,1536/16
         add  si,RXBUF
@@ -165,7 +165,7 @@ rxarm:  call rxbuf
         mov  [bx+12],eax
         ret
 
-; czeka, az karta wysle poprzednia ramke
+; waits until the card has sent the previous frame
 hw_txwait:
         push cx
         mov  bx,[txlast]
@@ -174,7 +174,7 @@ hw_txwait:
         jnz  .ok
         in   al,61h
         loop .w
-        inc  dword [st_oute]    ; nie wychodzi (brak lacza): oproznij pierscien
+        inc  dword [st_oute]    ; not going out (no link): empty the ring
         pushf
         cli
         call txinit
@@ -196,12 +196,12 @@ txinit: mov  eax,TCTL_ON & ~2
         mov  bx,R_TCTL
         jmp  wr
 
-hw_txgo:mov  bx,[txcur]         ; CX = dlugosc
+hw_txgo:mov  bx,[txcur]         ; CX = length
         mov  eax,[segphys]
         add  eax,TXBUF
         mov  [bx],eax
         movzx ecx,cx
-        or   ecx,0B000000h      ; EOP, CRC, zglos wyslanie
+        or   ecx,0B000000h      ; EOP, CRC, report when sent
         mov  [bx+8],ecx
         xor  eax,eax
         mov  [bx+4],eax
@@ -218,7 +218,7 @@ hw_txgo:mov  bx,[txcur]         ; CX = dlugosc
         mov  bx,R_TDT
         jmp  wr
 
-hw_setmode:                     ; CX = tryb 1..6
+hw_setmode:                     ; CX = mode 1..6
         mov  bx,cx
         add  bx,bx
         movzx eax,word [bx+.tab-2]
@@ -235,7 +235,7 @@ hw_stop:mov  eax,-1
         mov  al,8
         mov  bx,R_TCTL
         call wr
-        mov  cx,1000            ; dokonczenie DMA
+        mov  cx,1000            ; let DMA finish
 .d:     in   al,61h
         loop .d
         mov  bx,R_CTRL
@@ -268,14 +268,14 @@ txlast  dw TXRING
 rstreg  dw R_CTRL
 mmio    db 0
 res_end:
-        times -((res_end-$$+100h) > TXRING) db 0 ; blad kompilacji, gdy kod wchodzi na bufory
+        times -((res_end-$$+100h) > TXRING) db 0 ; build error when the code runs into the buffers
 
 %include "load.inc"
 %include "pci.inc"
 PHY0 equ 1
 %include "mii.inc"
 
-; ustaw bity EAX w rejestrze BX
+; set the EAX bits in register BX
 setbits:push edx
         mov  edx,eax
         call rd
@@ -283,7 +283,7 @@ setbits:push edx
         pop  edx
         jmp  wr
 
-; CF=0, gdy rejestry odpowiadaja wybrana droga
+; CF=0 when the registers answer through the chosen path
 regtest:mov  bx,R_MTA
         mov  eax,5AC28001h
         call wr
@@ -309,7 +309,7 @@ access: cmp  word [io],0
         mov  dx,m_nomem
         test al,1
         jnz  .bad
-        test al,4               ; adres 64-bitowy powyzej 4 GB
+        test al,4               ; 64-bit address above 4 GB
         jz   .lo
         cmp  dword [pcisave+4],0
         jne  .bad
@@ -318,13 +318,13 @@ access: cmp  word [io],0
 .nz:    or   eax,eax
         jz   .bad
         mov  [membase],eax
-        smsw ax                 ; EMM386 i podobne
+        smsw ax                 ; EMM386 and the like
         mov  dx,m_v86
         test al,1
         jnz  .bad
         call regtest
         jnc  .r
-        mov  ax,4300h           ; moze linia A20 jest wylaczona
+        mov  ax,4300h           ; maybe the A20 line is off
         int  2Fh
         cmp  al,80h
         jne  .nox
@@ -354,14 +354,14 @@ hw_probe:
         mov  [mac_t],al
         cmp  al,5
         jne  .rst
-        mov  word [rstreg],4    ; cien rejestru CTRL
+        mov  word [rstreg],4    ; shadow of the CTRL register
 .rst:   cmp  al,1
         jne  .acc
-        mov  word [io],0        ; 82543 nie ma portow
+        mov  word [io],0        ; the 82543 has no ports
 .acc:   call access
         jc   .r
         call hw_stop
-        mov  cx,20              ; wczytanie ustawien z EEPROM
+        mov  cx,20              ; load settings from EEPROM
         call delay_ms
         cmp  byte [mac_t],3
         jae  .new
@@ -371,7 +371,7 @@ hw_probe:
         mov  cx,10
         call delay_ms
         jmp  .mac
-.new:   mov  bx,R_MANC          ; bez odpowiadania na ARP przez karte
+.new:   mov  bx,R_MANC          ; the card must not answer ARP itself
         call rd
         and  eax,~2000h
         call wr
@@ -379,7 +379,7 @@ hw_probe:
         mov  bx,R_IMC
         call wr
 %ifndef EETEST
-        mov  bx,R_RAL           ; adres wczytany przez karte
+        mov  bx,R_RAL           ; address loaded by the card
         call rd
         mov  [mac],eax
         mov  bx,R_RAL+4
@@ -408,14 +408,14 @@ macok:  test byte [mac],1
 .no:    stc
         ret
 
-; MAC wprost z EEPROM Microwire (93C46/93C66); 82541/82547 maja SPI
+; MAC straight from the Microwire EEPROM (93C46/93C66); the 82541/82547 have SPI
 eemac:  cmp  byte [mac_t],4
         je   .no
         mov  bx,R_EECD
         mov  byte [eebits],6
         cmp  byte [mac_t],3
         jb   .go
-        mov  eax,40h            ; prosba o dostep
+        mov  eax,40h            ; request access
         call setbits
         mov  cx,100
 .g:     call rd
@@ -467,14 +467,14 @@ eemac:  cmp  byte [mac_t],4
         inc  bp
         cmp  bp,3
         jb   .w
-        call rd                 ; oddaj dostep
+        call rd                 ; release access
         and  al,~40h
         call wr
         clc
         ret
 .no:    stc
         ret
-.out:   call rd                 ; CX najstarszych bitow SI
+.out:   call rd                 ; CX top bits of SI
         and  al,~5
         shl  si,1
         jnc  .o0
@@ -498,7 +498,7 @@ eemac:  cmp  byte [mac_t],4
         pop  cx
         ret
 
-; AL = rejestr PHY -> AX (FFFFh, gdy brak odpowiedzi)
+; AL = PHY register -> AX (FFFFh when there is no answer)
 miird:  push bx
         push cx
         push edx
@@ -519,7 +519,7 @@ miird:  push bx
         call bbout
         mov  bx,R_CTRL
         call rd
-        and  eax,~1100000h      ; MDIO jako wejscie
+        and  eax,~1100000h      ; MDIO as an input
         call wr
         call bbclk
         mov  cx,16
@@ -539,7 +539,7 @@ miird:  push bx
         pop  cx
         pop  bx
         ret
-; AL = rejestr PHY, DX = wartosc
+; AL = PHY register, DX = value
 miiwr:  push bx
         push cx
         push edx
@@ -557,7 +557,7 @@ miiwr:  push bx
         movzx eax,byte [phy]
         shl  eax,23
         or   edx,eax
-        or   edx,50020000h      ; 01 01 phy reg 10 dane
+        or   edx,50020000h      ; 01 01 phy reg 10 data
         call bbstart
         mov  cx,32
         call bbout
@@ -578,14 +578,14 @@ mdic:   movzx eax,byte [phy]
 .k:     test eax,40000000h
         jnz  .e
         ret
-; 82543: MDIO na wyprowadzeniach sterowanych programowo (bity CTRL)
+; 82543: MDIO on software controlled pins (CTRL bits)
 bbstart:push edx
         mov  edx,-1
         mov  cx,32
         call bbout
         pop  edx
         ret
-bbout:  mov  bx,R_CTRL          ; CX najstarszych bitow EDX
+bbout:  mov  bx,R_CTRL          ; CX top bits of EDX
         call rd
         or   eax,3000000h
 .b:     and  eax,~100000h
@@ -612,7 +612,7 @@ bbdly:  push cx
         ret
 
 hw_init:
-        mov  bx,R_MTA           ; filtr multicast i pozostale adresy: puste
+        mov  bx,R_MTA           ; multicast filter and the remaining addresses: empty
         mov  cx,128
         xor  eax,eax
 .mta:   call wr
@@ -638,7 +638,7 @@ hw_init:
         lodsd
         call wr
         jmp  .reg
-.regs   dw 2Ch,0,0, 30h,0,0, 170h,0,0, 5800h,0,0, R_TIPG,2008h,60h          ; bez kontroli przeplywu
+.regs   dw 2Ch,0,0, 30h,0,0, 170h,0,0, 5800h,0,0, R_TIPG,2008h,60h          ; no flow control
         dw 2820h,0,0, 2804h,0,0, 2808h,NRING*16,0, 2810h,0,0, R_RDT,0,0
         dw 3804h,0,0, 3808h,NRING*16,0, -1
 .rings: mov  eax,[segphys]
@@ -671,17 +671,17 @@ hw_start:
         mov  bx,R_IMS
         jmp  wr
 
-; PHY: reset, autonegocjacja 10/100/1000, predkosc
+; PHY: reset, 10/100/1000 autonegotiation, speed
 link:   mov  dx,m_link
         call print
         mov  bx,R_CTRL
         call rd
         cmp  byte [mac_t],1
         je   .old
-        or   eax,40h            ; SLU; predkosc podaje PHY
+        or   eax,40h            ; SLU; the PHY supplies the speed
         and  eax,~1800h
         call wr
-        cmp  byte [mac_t],4     ; 82541/47 po resecie PHY wymaga dlugiej procedury: zostaw go w spokoju
+        cmp  byte [mac_t],4     ; after a PHY reset the 82541/47 needs a long procedure: leave it alone
         je   .find
         or   eax,80000000h
         call wr
@@ -694,7 +694,7 @@ link:   mov  dx,m_link
         call wr
         mov  bx,R_CTRLX
         call rd
-        or   eax,100h           ; reset PHY przez SDP4
+        or   eax,100h           ; PHY reset through SDP4
         and  eax,~10h
         call wr
         mov  cx,12
@@ -712,7 +712,7 @@ link:   mov  dx,m_link
         mov  al,16
         call miird
         and  ax,~2
-        or   ax,860h            ; automatyczny przeplot, CRS przy nadawaniu
+        or   ax,860h            ; automatic crossover, CRS on transmit
         mov  dx,ax
         mov  al,16
         call miiwr
@@ -731,12 +731,12 @@ link:   mov  dx,m_link
         mov  dx,1E1h
         call miiwr
         mov  al,9
-        mov  dx,200h            ; 1000 Mb/s tylko pelny dupleks
+        mov  dx,200h            ; 1000 Mb/s in full duplex only
         call miiwr
         xor  al,al
         mov  dx,1200h
         call miiwr
-        call biostick           ; do 6 s na autonegocjacje, wg zegara BIOS-u
+        call biostick           ; up to 6 s for autonegotiation, by the BIOS clock
         mov  [tries],ax
 .w:     mov  cx,100
         call delay_ms
@@ -757,7 +757,7 @@ link:   mov  dx,m_link
         jz   miilink.down
 .up:    cmp  byte [mac_t],1
         jne  .st
-        mov  al,17              ; 82543: przepisz predkosc z PHY do MAC
+        mov  al,17              ; 82543: copy the speed from the PHY to the MAC
         call miird
         mov  cx,ax
         mov  bx,R_CTRL
@@ -793,7 +793,7 @@ link:   mov  dx,m_link
         jnz  .p
         mov  dx,m_half
         jmp  .p
-.both:  test al,40h             ; oba bity: 100 pelny; zaden: 10 polowiczny
+.both:  test al,40h             ; both bits: 100 full; none: 10 half
         jnz  .p
         mov  dx,m_half
 .p:     jmp  print
@@ -811,14 +811,14 @@ mac_t   db 0
 align 2
 xms     dd 0
 mediatab dw 0,0
-m_help  db 'Uzycie: E1000P [0x60] [/n:karta|/d:adresPCI] [/u]',13,10,'$'
-m_eeprom db 13,10,'Blad: nieczytelny EEPROM karty.',13,10,'$'
-m_nomem db 13,10,'Blad: brak dostepu do rejestrow karty.',13,10,'$'
-m_v86   db 13,10,'Blad: ta karta nie dziala pod EMM386.',13,10,'$'
-m_link  db 13,10,'Lacze$'
+m_help  db 'Usage: E1000P [0x60] [/n:card|/d:PCIaddr] [/u]',13,10,'$'
+m_eeprom db 13,10,'Error: cannot read the card EEPROM.',13,10,'$'
+m_nomem db 13,10,'Error: cannot reach the card registers.',13,10,'$'
+m_v86   db 13,10,'Error: this card does not work under EMM386.',13,10,'$'
+m_link  db 13,10,'Link$'
 m_1000  db ': 1000 Mb/s$'
 align 2
-; flagi: 1 = 82543, 2 = 82544, 3 = 82540/45/46, 4 = 82541/47, 5 = 82545GM/46GB
+; flags: 1 = 82543, 2 = 82544, 3 = 82540/45/46, 4 = 82541/47, 5 = 82545GM/46GB
 pcitab: dw 8086h,1004h,1,n43, 8086h,1008h,2,n44, 8086h,100Ch,2,n44, 8086h,100Dh,2,n44
         dw 8086h,100Eh,3,n40, 8086h,1015h,3,n40, 8086h,1016h,3,n40, 8086h,1017h,3,n40, 8086h,101Eh,3,n40
         dw 8086h,100Fh,3,n45, 8086h,1010h,3,n46, 8086h,101Dh,3,n46, 8086h,1026h,5,n45, 8086h,1079h,5,n46

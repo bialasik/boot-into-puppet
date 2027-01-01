@@ -1,7 +1,7 @@
-"""Buduje dyskietki testowe (mtools) i odczytuje z nich pliki."""
+"""Builds test floppies (mtools) and reads files from them."""
 import os, subprocess, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE = os.environ.get("PUPPET_CACHE", ROOT + "/.cache")  # emulatory i pliki robocze testow
+CACHE = os.environ.get("PUPPET_CACHE", ROOT + "/.cache")  # emulators and scratch files of the tests
 VENDOR = ROOT + "/vendor"
 ENV = dict(os.environ, MTOOLS_SKIP_CHECK="1", MTOOLS_NO_VFAT="1")
 
@@ -9,7 +9,7 @@ def _m(img, cmd, *a, check=True):
     return subprocess.run([cmd, "-i", img, *a], env=ENV, check=check, capture_output=True)
 
 def build(img, files, autoexec):
-    """files: {nazwa_na_dyskietce: sciezka | bytes}"""
+    """files: {name_on_floppy: path | bytes}"""
     base = VENDOR + "/dos/x86BOOT.img"
     shutil.copyfile(base, img)
     _m(img, "mdel", "::setup.bat", check=False)

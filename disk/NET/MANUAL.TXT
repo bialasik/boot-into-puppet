@@ -1,0 +1,40 @@
+DRIVERS LOADED BY HAND
+
+These drivers are on the floppy, but their cards cannot be recognised safely,
+so you have to name the driver and its settings (jumpers on the card):
+
+  NETUP driver 0x60 settings        example:  NETUP CTRONDNI 0x60 5 0x300
+
+NETUP loads the driver, runs DHCP (or uses the address from A:\ADDRESS.BAT) and
+starts remote control, just as it does for a detected card. 0x60 is always the
+first setting. irq = interrupt, io = I/O port, mem = memory segment (0xD000).
+None of these drivers has been tested here with its card.
+
+Driver    Settings after 0x60     Card
+AQUILA    irq io mem              Aquila Communications
+AR450     -                       ARLAN 450
+ATT       irq io mem              AT&T StarLAN/Ethernet (normally detected)
+ATT_LP    irq io mem media li     AT&T LanPACER, StarStation
+CTRONDNI  irq io                  Cabletron DNI
+DAVIDSYS  irq io delay            DAVID Systems Ether-T
+DE600     -                       D-Link DE-600
+DK86960   irq io                  Fujitsu DK86960 board
+EN301     irq io                  Multi-Tech EN-301
+EXOS205   irq io mem              EXOS 205
+ISOLAN    irq mem                 BICC Isolan
+ISOLINK   irq dma io              BICC Isolink
+KODIAK16  irq io                  Kodiak Raven, 16-bit
+KODIAK8   irq io                  Kodiak Raven, 8-bit
+KODIAKK   irq io                  Kodiak Kombo
+NCRET105  irq mem address         NCR ET-105 (address = Ethernet address)
+NOTEPORT  -                       Kodiak Noteport
+NTI16     irq io mem              NTI, 16-bit
+PKT8016   -                       SMC 8016C/PC
+PKTPWR    -                       SMC EtherPower (PCI)
+TCENET    irq io                  Thomas-Conrad TCENET
+UBNICPC   irq mem                 Ungermann-Bass PC-NIC
+VAXMATE   irq io mem              DEC VAXmate
+WAVEAT    io nwid                 WaveLAN/AT
+
+Laptop with a Xircom CreditCard Ethernet card (PCMCIA): start CE3PD on its own.
+It looks for the card itself; then type NETUP only if it took interrupt 0x60.

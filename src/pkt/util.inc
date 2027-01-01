@@ -1,5 +1,5 @@
-; util.inc - wypisywanie, liczby, opoznienia
-hexnum: cmp  word [si],'0x'             ; AX = liczba szesnastkowa
+; util.inc - printing, numbers, delays
+hexnum: cmp  word [si],'0x'             ; AX = hexadecimal number
         je   .p
         cmp  word [si],'0X'
         jne  .g
@@ -66,7 +66,7 @@ dec8:   aam
 .o:     pop  ax
         add  al,'0'
         jmp  putc
-; CX = milisekundy, zegar odswiezania pamieci (port 61h, bit 4, co 15 us)
+; CX = milliseconds, memory refresh clock (port 61h, bit 4, every 15 us)
 delay_ms:
         push ax
         push bx
@@ -80,14 +80,14 @@ delay_ms:
         pop  bx
         pop  ax
         ret
-.ticks: in   al,61h                     ; DX x 15 us; niszczy AX, BX, DX
+.ticks: in   al,61h                     ; DX x 15 us; destroys AX, BX, DX
         mov  ah,al
         xor  bx,bx
 .w:     in   al,61h
         xor  al,ah
         test al,10h
         jnz  .g
-        dec  bx                         ; awaryjnie, gdy bit nie zyje
+        dec  bx                         ; fallback when the bit is dead
         jnz  .w
 .g:     dec  dx
         jnz  .ticks

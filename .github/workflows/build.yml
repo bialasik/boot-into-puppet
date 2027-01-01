@@ -25,16 +25,13 @@ jobs:
           sudo apt-get install -yq --no-install-recommends nasm mtools qemu-system-x86 ipxe-qemu
 
       - name: Build the image
-        run: make release testy
+        run: make && cp build/puppet.img build/boot-into-puppet.img
 
-      # The published image carries no key. The tests use a copy with a throwaway one.
       - name: Boot it in QEMU and test remote control and FTP
         env:
           WORKERS: 2
         run: |
-          cp build/boot-into-puppet.img build/puppet.img
-          python3 remote/puppet.py klucz build/puppet.img
-          python3 tests/remote.py bezklucza:rtl8139 podstawy:ne2k_pci podstawy:pcnet podstawy:i82559c mcp:rtl8139 ftp:rtl8139 rownolegle:e1000 zawieszony:rtl8139
+          python3 tests/remote.py two:rtl8139 cable:rtl8139 basics:ne2k_pci basics:pcnet basics:i82559c mcp:rtl8139 ftp:rtl8139 parallel:e1000 hung:rtl8139
 
       - name: Test card detection
         env:

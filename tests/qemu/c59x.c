@@ -1,6 +1,6 @@
 /*
- * Karty 3Com 3C590/3C595 (PCI), 3C592/3C597 (EISA) i 3C515 (ISA) dla QEMU, tylko do testow sterownika C59XPKT.
- * Opakowanie modelu ukladu "Vortex" z 86Box (net_3c59x_eisa.c, Michael Pratte, GPL-2.0-or-later).
+ * 3Com 3C590/3C595 (PCI), 3C592/3C597 (EISA) and 3C515 (ISA) cards for QEMU, only for testing the C59XPKT driver.
+ * A wrapper around the "Vortex" chip model from 86Box (net_3c59x_eisa.c, Michael Pratte, GPL-2.0-or-later).
  */
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
@@ -14,7 +14,7 @@
 #include "net/eth.h"
 #include "isapnp.h"
 
-/* ---- namiastka 86Box ---- */
+/* ---- 86Box stand-in ---- */
 typedef struct { const char *description; int value; } device_config_selection_t;
 typedef struct { int min, max, step; } device_config_spinner_t;
 typedef struct { const char *name; } device_config_bios_t;
@@ -42,9 +42,9 @@ typedef struct Vortex {
     union { PCIDevice pci; ISADevice isa; } parent;
     NICState *nic; NICConf conf; MemoryRegion io, sysid; qemu_irq irq; void *chip; netcard_t card;
     uint32_t slot, iobase, irqn; char *media; bool eisa, fast, dead, cork, pnpoff, on;
-    Pnp pnp; MemoryRegion asic; uint16_t eedata; int64_t eebusy;   /* 3C515: mostek ISA pod I/O+2000h */
+    Pnp pnp; MemoryRegion asic; uint16_t eedata; int64_t eebusy;   /* 3C515: ISA bridge at I/O+2000h */
 } Vortex;
-static Vortex *cur;   /* karta, ktorej kod modelu wlasnie dziala */
+static Vortex *cur;   /* the card whose model code is running now */
 
 static int  device_get_config_int(const char *n) { return cur->slot; }
 static int  device_get_config_mac(const char *n, int d) { return cur->conf.macaddr.a[3] << 16 | cur->conf.macaddr.a[4] << 8 | cur->conf.macaddr.a[5]; }
@@ -63,7 +63,7 @@ static void network_tx(netcard_t *c, uint8_t *b, int n)
 {
     if (!cur->dead) qemu_send_packet(qemu_get_queue(cur->nic), b, n);
 }
-/* karty nie wolno uzyc z DMA: sterownik ma dzialac bez bus masteringu */
+/* the card must not be used with DMA: the driver has to work without bus mastering */
 static void dma_bm_read(uint32_t a, uint8_t *b, uint32_t n, int s) { error_report("c59x: DMA"); abort(); }
 static void dma_bm_write(uint32_t a, const uint8_t *b, uint32_t n, int s) { error_report("c59x: DMA"); abort(); }
 static void vortex_irq(int on)
@@ -76,10 +76,10 @@ static void vortex_irq(int on)
 #pragma GCC diagnostic ignored "-Wmissing-prototypes"
 #include "model.inc"
 
-/* ---- zlacza: ktore sa na plytce (ResetOptions) i do ktorego wpieto kabel ---- */
-static uint32_t cable(Vortex *v)   /* numer zlacza z kablem */
+/* ---- connectors: which ones the board has (ResetOptions) and which one the cable is in ---- */
+static uint32_t cable(Vortex *v)   /* number of the connector with the cable */
 {
-    static const struct { const char *n; int x; } t[] = { {"tp", 0}, {"aui", 1}, {"bnc", 3}, {"tx", 4}, {"fx", 5}, {"brak", 9} };
+    static const struct { const char *n; int x; } t[] = { {"tp", 0}, {"aui", 1}, {"bnc", 3}, {"tx", 4}, {"fx", 5}, {"none", 9} };
     for (int i = 0; v->media && i < ARRAY_SIZE(t); i++) if (!strcmp(v->media, t[i].n)) return t[i].x;
     return v->fast ? 4 : 0;
 }
@@ -93,22 +93,22 @@ static uint64_t vread(void *o, hwaddr a, unsigned n)
 {
     Vortex *v = cur = o; uint16_t p = a;
     relink(v);
-    if (v->cork && p >= 10 && p < 14 && !((tc59x_t *) v->chip)->window) return 0xffffffff;   /* EEPROM jest gdzie indziej */
+    if (v->cork && p >= 10 && p < 14 && !((tc59x_t *) v->chip)->window) return 0xffffffff;   /* the EEPROM is elsewhere */
     return n == 1 ? tc59x_read(p, v->chip) : n == 2 ? tc59x_readw(p, v->chip) : tc59x_readl(p, v->chip);
 }
 static void vwrite(void *o, hwaddr a, uint64_t x, unsigned n)
 {
     Vortex *v = cur = o; uint16_t p = a; tc59x_t *d = v->chip; uint8_t c0 = d->tx_status_count;
     relink(v);
-    if (v->cork && p == 14 && n == 2 && !(x >> 11)) { error_report("3c515: GlobalReset skasowalby konfiguracje PnP"); abort(); }
+    if (v->cork && p == 14 && n == 2 && !(x >> 11)) { error_report("3c515: GlobalReset would clear the PnP configuration"); abort(); }
     if (n == 1) tc59x_write(p, x, d); else if (n == 2) tc59x_writew(p, x, d); else tc59x_writel(p, x, d);
     relink(v);
-    /* na zlaczu bez kabla nadawanie konczy sie 16 kolizjami (BNC) albo brakiem nosnej (AUI) */
+    /* on a connector without a cable sending ends with 16 collisions (BNC) or no carrier (AUI) */
     if (v->dead && d->tx_status_count > c0) {
         if (((d->internal_config >> 20) & 7) == 1) { if (d->stats_enabled) d->carrier_lost++; }
         else d->tx_status[d->tx_status_count - 1] |= TXS_MAX_COLLISIONS;
     }
-    if (p == 14 && n == 2) qemu_flush_queued_packets(qemu_get_queue(v->nic));   /* ramki, ktore czekaly na miejsce w FIFO */
+    if (p == 14 && n == 2) qemu_flush_queued_packets(qemu_get_queue(v->nic));   /* frames that were waiting for room in the FIFO */
 }
 static const MemoryRegionOps vops = { .read = vread, .write = vwrite, .endianness = DEVICE_LITTLE_ENDIAN, .impl = { .min_access_size = 1, .max_access_size = 4 } };
 static bool vcan(NetClientState *nc) { Vortex *v = qemu_get_nic_opaque(nc); tc59x_t *d = v->chip; return d->rx_count < RX_QUEUE && d->rx_used + 1522 < d->rx_size; }
@@ -147,7 +147,7 @@ static void pci_realize(PCIDevice *p, Error **e)
 }
 static void vreset(DeviceState *ds) { Vortex *v = cur = (Vortex *) ds; tc59x_reset(v->chip); if (!v->eisa || v->cork) { ((tc59x_t *) v->chip)->card_enable = 1; ((tc59x_t *) v->chip)->irq = 1; } }
 
-/* EISA: gniazdo n zajmuje porty n000h-nFFFh, plyta odpowiada pod 0C80h */
+/* EISA: slot n takes ports n000h-nFFFh, the board answers at 0C80h */
 static uint64_t sysread(void *o, hwaddr a, unsigned n) { static const uint8_t id[4] = { 0x49, 0x29, 0x04, 0x01 }; return id[a & 3]; }
 static void syswrite(void *o, hwaddr a, uint64_t x, unsigned n) { }
 static const MemoryRegionOps sysops = { .read = sysread, .write = syswrite, .impl = { .min_access_size = 1, .max_access_size = 1 } };
@@ -160,7 +160,7 @@ static void eisa_realize(DeviceState *ds, Error **e)
     memory_region_init_io(&v->io, OBJECT(v), &vops, v, "c59x-eisa", 0xd00); isa_register_ioport(i, &v->io, v->slot << 12);
     memory_region_init_io(&v->sysid, OBJECT(v), &sysops, v, "eisa-sysid", 4); isa_register_ioport(i, &v->sysid, 0xc80);
 }
-/* 3C515: okna jak w 3C595, a konfiguracja i EEPROM w mostku ISA */
+/* 3C515: windows as in the 3C595, configuration and EEPROM in the ISA bridge */
 static uint64_t aread(void *o, hwaddr a, unsigned n)
 {
     Vortex *v = o; bool busy = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < v->eebusy;

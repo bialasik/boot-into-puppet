@@ -1,13 +1,13 @@
-; mii.inc - stan lacza przez PHY. Karta dostarcza: miird (AL=rejestr -> AX), hw_fulldup, PHY0
+; mii.inc - link state through the PHY. The card supplies: miird (AL=register -> AX), hw_fulldup, PHY0
 miilink:call findphy
         jc   .down
-        mov  word [tries],35            ; do 3,5 s na autonegocjacje
-.w:     mov  al,1                       ; bit lacza jest zatrzaskiwany: czytaj dwa razy
+        mov  word [tries],35            ; up to 3.5 s for autonegotiation
+.w:     mov  al,1                       ; the link bit is latched: read it twice
         call miird
         mov  al,1
         call miird
         and  al,24h
-        cmp  al,24h                     ; zakonczona i jest lacze
+        cmp  al,24h                     ; finished and the link is up
         je   .up
         push ax
         mov  cx,100
@@ -16,7 +16,7 @@ miilink:call findphy
         dec  word [tries]
         jnz  .w
         test al,4
-        jnz  .half                      ; lacze bez autonegocjacji: polowiczny dupleks
+        jnz  .half                      ; link without autonegotiation: half duplex
 .down:  mov  dx,m_down
         jmp  print
 .up:    mov  al,5
@@ -40,7 +40,7 @@ miilink:call findphy
         call hw_fulldup
         pop  dx
 .pr:    jmp  print
-findphy:mov  byte [phy],PHY0            ; typowy adres, potem reszta
+findphy:mov  byte [phy],PHY0            ; the usual address, then the rest
         call .chk
         jnc  .r
         mov  byte [phy],0
@@ -63,8 +63,8 @@ findphy:mov  byte [phy],PHY0            ; typowy adres, potem reszta
         ret
 tries   dw 0
 phy     db 0
-m_down  db ': brak lacza (sprawdz kabel)$'
-m_100f  db ': 100 Mb/s, pelny dupleks$'
-m_100h  db ': 100 Mb/s, polowiczny dupleks$'
-m_10f   db ': 10 Mb/s, pelny dupleks$'
-m_half  db ': polowiczny dupleks$'
+m_down  db ': no link (check the cable)$'
+m_100f  db ': 100 Mb/s, full duplex$'
+m_100h  db ': 100 Mb/s, half duplex$'
+m_10f   db ': 10 Mb/s, full duplex$'
+m_half  db ': half duplex$'

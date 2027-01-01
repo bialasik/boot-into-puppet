@@ -1,4 +1,4 @@
-; IRQ9.COM - przekierowanie INT 71h -> INT 0Ah jak w BIOS-ach AT (SeaBIOS go nie ma); tylko do testow
+; IRQ9.COM - redirects INT 71h -> INT 0Ah as AT BIOSes do (SeaBIOS does not); for tests only
 bits 16
 org 100h
         jmp  i

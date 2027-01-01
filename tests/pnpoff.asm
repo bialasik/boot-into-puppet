@@ -1,4 +1,4 @@
-; PNPOFF - wylacza karty ISA PnP i kasuje im I/O oraz IRQ, jak na plycie bez PnP BIOS (tylko do testow)
+; PNPOFF - disables ISA PnP cards and clears their I/O and IRQ, as on a board without a PnP BIOS (for tests only)
 bits 16
 org 100h
         mov  cx,4

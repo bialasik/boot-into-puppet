@@ -1,7 +1,7 @@
-; NETDET - wykrywa karte sieciowa i zapisuje plik .BAT z poleceniem ladujacym sterownik
-;   NETDET n PLIK.BAT   n-ta znaleziona karta; errorlevel 0 = jest, 1 = nie ma wiecej, 2 = blad
-;   NETDET /c           errorlevel 0, gdy pod INT 60h dziala packet driver
-; Kolejnosc: PCI, EISA, ISA PnP, a dopiero gdy to zawiedzie - proby na portach starych kart ISA.
+; NETDET - detects the network card and writes a .BAT file with the command that loads its driver
+;   NETDET n FILE.BAT   n-th card found; errorlevel 0 = there is one, 1 = no more, 2 = error
+;   NETDET /c           errorlevel 0 when a packet driver is running at INT 60h
+; Order: Micro Channel or PCI, EISA, ISA PnP, and only when that fails - probing the ports of old ISA cards.
 bits 16
 cpu 386
 org 100h
@@ -38,11 +38,13 @@ start:  cld
         jb   .f
 .fe:    cmp  byte [fname],0
         je   usage
+        call scan_mca
+        jnc  .none
         call scan_pci
         call scan_eisa
         call scan_pnp
         call scan_isa
-        mov  ax,4C01h
+.none:        mov  ax,4C01h
         int  21h
 usage:  mov  dx,m_usage
         call print
@@ -66,7 +68,7 @@ check:  xor  ax,ax
         mov  ah,4Ch
         int  21h
 
-; --- znaleziono: [tpl] = szablon polecenia, [nam] = nazwa, [io] [irq] [mem] [pcibdf] ---
+; --- found: [tpl] = command template, [nam] = name, [io] [irq] [mem] [pcibdf] ---
 found:  inc  byte [cnt]
         mov  al,[cnt]
         cmp  al,[want]
@@ -96,7 +98,7 @@ emit:   push cs
         jmp  .l
 .esc:   cmp  al,1
         jne  .e2
-        mov  al,[irq]                   ; 1 = IRQ dziesietnie
+        mov  al,[irq]                   ; 1 = IRQ in decimal
         aam
         or   ah,ah
         jz   .one
@@ -107,7 +109,7 @@ emit:   push cs
 .one:   add  al,'0'
         stosb
         jmp  .l
-.e2:    cmp  al,6                       ; 6 = gniazdo EISA
+.e2:    cmp  al,6                       ; 6 = EISA slot
         jne  .e3
         mov  al,[eslot]
         cmp  al,10
@@ -115,12 +117,12 @@ emit:   push cs
         das
         stosb
         jmp  .l
-.e3:    cmp  al,5                       ; 5 = kanal DMA
+.e3:    cmp  al,5                       ; 5 = DMA channel
         mov  ah,al
         mov  al,[dma]
         je   .one
         mov  al,ah
-        mov  bx,[io]                    ; 2 = I/O, 3 = segment pamieci, 4 = adres PCI
+        mov  bx,[io]                    ; 2 = I/O, 3 = memory segment, 4 = PCI address
         cmp  al,2
         je   .hex
         mov  bx,[mem]
@@ -180,7 +182,7 @@ putz:   lodsb
         jmp  putz
 .r:     ret
 
-; znana karta, ale bez sterownika: komunikat tylko przy pierwszym przebiegu. DX = nazwa
+; known card without a driver: message on the first pass only. DX = name
 nodrv:  cmp  byte [want],1
         jne  .r
         push si
@@ -268,14 +270,14 @@ pcimatch:
         mov  [nam],dx
         or   ax,ax
         jz   nodrv
-        call pci_setup                  ; wybudz, wlacz I/O i bus mastering
+        call pci_setup                  ; wake it up, enable I/O and bus mastering
         jc   .err
         cmp  word [tpl],t_e1000
         je   pro1000
         mov  dx,m_noio
         cmp  word [io],0
         jne  found
-.err:   cmp  byte [want],1              ; brak I/O lub IRQ: pokaz powod, szukaj dalej
+.err:   cmp  byte [want],1              ; no I/O or IRQ: show the reason, keep looking
         jne  .r
         push dx
         mov  dx,m_found
@@ -300,7 +302,7 @@ pcimatch:
         jmp  print
 .r:     ret
 
-; PRO/1000: nasz sterownik, a gdy zawiedzie - sterownik Intela (zna nie wszystkie uklady i wymaga portow I/O)
+; PRO/1000: our driver, and if it fails Intel's (it does not know every chip and needs I/O ports)
 pro1000:call found
         cmp  word [io],0
         je   .r
@@ -329,7 +331,7 @@ scan_eisa:
         jne  .x
         mov  cx,dx
         xor  cx,[si+2]
-        and  cx,0F0FFh                  ; bez numeru rewizji
+        and  cx,0F0FFh                  ; without the revision number
         jnz  .x
         push bx
         mov  [eslot],bl
@@ -337,9 +339,15 @@ scan_eisa:
         mov  dx,[si+6]
         mov  [tpl],ax
         mov  [nam],dx
+        or   ax,ax
+        jz   .nd
+        cmp  ax,t_es32
+        je   es3210
         call found
-        pop  bx
+.pop:   pop  bx
         jmp  .n
+.nd:    call nodrv
+        jmp  .pop
 .x:     add  si,8
         jmp  .t
 .n:     inc  bx
@@ -347,8 +355,44 @@ scan_eisa:
         jb   .s
 .r:     ret
 
+; Racal-Interlan ES3210: the driver wants the IRQ and the memory address, which the EISA setup wrote to the card
+es3210: mov  dh,bl
+        shl  dh,4
+        mov  dl,80h
+        or   dh,0Ch                     ; nC80h
+        mov  [io],dx
+        INB  41h
+        mov  ah,al
+        INB  40h
+        mov  byte [irq],3               ; nothing set
+        test ah,7
+        jz   .l
+        movzx bx,ah
+        and  bl,7
+        mov  al,[bx+.hi-1]
+        jmp  .i
+.l:     and  ax,8FEh
+        jz   .d
+        mov  cl,al
+        mov  al,15
+        or   cl,cl
+        jz   .i
+        movzx bx,cl
+        bsf  bx,bx
+        mov  al,[bx+.lo]
+.i:     mov  [irq],al
+.d:     INB  42h
+        and  ax,7
+        shl  ax,10
+        add  ah,0C0h
+        mov  [mem],ax
+        call found
+        jmp  scan_eisa.pop
+.lo     db 3,4,5,6,7,9,10
+.hi     db 11,12,0,14,0,0,0
+
 ; ======================= ISA PnP =======================
-pnpw:   mov  dx,279h                    ; AL = rejestr, AH = wartosc
+pnpw:   mov  dx,279h                    ; AL = register, AH = value
         out  dx,al
         mov  al,ah
         mov  dx,0A79h
@@ -359,7 +403,7 @@ pnpr:   mov  dx,279h
         mov  dx,[rdp]
         in   al,dx
         ret
-pnpkey: mov  ax,0202h                   ; do stanu "czekaj na klucz", potem klucz
+pnpkey: mov  ax,0202h                   ; to the "wait for key" state, then the key
         call pnpw
         mov  dx,279h
         xor  al,al
@@ -386,8 +430,8 @@ ms1:    push cx
         call delay_ms
         pop  cx
         ret
-; ustaw port odczytu i zacznij izolacje
-pnprdp: mov  ax,0003h                   ; obudz karty bez numeru
+; set the read port and start isolation
+pnprdp: mov  ax,0003h                   ; wake the cards without a number
         call pnpw
         mov  ax,[rdp]
         shr  ax,2
@@ -404,13 +448,13 @@ scan_pnp:
         mov  word [rdp],213h
 .try:   mov  byte [csn],0
         call pnpkey
-        mov  ax,0402h                   ; skasuj numery kart (bez resetu konfiguracji)
+        mov  ax,0402h                   ; clear the card numbers (without resetting the configuration)
         call pnpw
         call ms1
         call ms1
         call pnpkey
 .iso:   call pnprdp
-        mov  bl,6Ah                     ; suma kontrolna LFSR
+        mov  bl,6Ah                     ; LFSR checksum
         mov  cx,64
 .b:     call .bit                       ; AL = 0/1
         mov  ah,bl
@@ -439,7 +483,7 @@ scan_pnp:
         jb   .iso
 .end:   cmp  byte [csn],0
         jne  .cards
-        add  word [rdp],20h             ; moze port byl zajety
+        add  word [rdp],20h             ; maybe the port was taken
         cmp  word [rdp],3FFh
         jb   .try
         jmp  .done
@@ -474,7 +518,7 @@ ticks:  push ax                         ; CX x 15 us
         pop  ax
         ret
 
-resb:   push cx                         ; kolejny bajt opisu zasobow
+resb:   push cx                         ; next byte of the resource description
         push dx
         xor  cx,cx
 .w:     mov  al,5
@@ -489,7 +533,7 @@ resb:   push cx                         ; kolejny bajt opisu zasobow
         pop  cx
         ret
 
-; przeglada urzadzenia logiczne karty [csn]
+; goes through the logical devices of card [csn]
 pnpcard:mov  al,3
         mov  ah,[csn]
         call pnpw
@@ -497,7 +541,7 @@ pnpcard:mov  al,3
         mov  byte [reserr],0
         mov  word [tpl],0
         mov  byte [ldn],0FFh
-        call rdid                       ; identyfikator karty
+        call rdid                       ; card identifier
         call pnpid
         mov  cx,5
 .sk:    call resb
@@ -534,7 +578,7 @@ pnpcard:mov  al,3
         jmp  .skip
 .ldev:  cmp  byte [ldn],0FFh
         je   .ld1
-        cmp  word [tpl],0               ; poprzednie urzadzenie pasowalo
+        cmp  word [tpl],0               ; the previous device matched
         jne  .end
 .ld1:   inc  byte [ldn]
         mov  word [iomin],0
@@ -552,7 +596,7 @@ pnpcard:mov  al,3
 .io:    cmp  word [iomin],0
         jne  .skip
         call resb
-        mov  di,iomin                   ; min, max, krok
+        mov  di,iomin                   ; min, max, step
         mov  cx,5
 .iol:   call resb
         stosb
@@ -610,12 +654,12 @@ pnpcard:mov  al,3
         mov  al,70h
         mov  ah,[irq]
         call pnpw
-        mov  ax,0271h                   ; zbocze narastajace
+        mov  ax,0271h                   ; rising edge
         call pnpw
-        mov  ax,0130h                   ; aktywuj
+        mov  ax,0130h                   ; activate
         call pnpw
         call ms1
-.go:    mov  bx,[npnp]                  ; zapamietaj: to nie jest osobna karta ISA
+.go:    mov  bx,[npnp]                  ; remember: this is not a separate ISA card
         cmp  bx,8
         jae  .full
         inc  word [npnp]
@@ -652,7 +696,7 @@ pnpid:  mov  bx,pnptab
         mov  [nam],dx
 .r:     ret
 
-; wolny zakres I/O (32 porty czytane jako FFh) z [iomin]..[iomax]
+; free I/O range (32 ports reading as FFh) from [iomin]..[iomax]
 pickio: mov  si,.pref
 .p:     lodsw
         or   ax,ax
@@ -694,7 +738,7 @@ pickio: mov  si,.pref
         ret
 .pref   dw 300h,320h,340h,280h,2A0h,0
 
-; wolne IRQ z [irqmask]: nie PCI, nie COM, nie mysz PS/2
+; free IRQ from [irqmask]: not PCI, not COM, not a PS/2 mouse
 pickirq:mov  si,.order
 .l:     lodsb
         or   al,al
@@ -704,7 +748,7 @@ pickirq:mov  si,.order
         jnc  .l
         bt   [pciirq],cx
         jc   .l
-        cmp  byte [haspci],0            ; linia ustawiona na poziom nalezy do PCI
+        cmp  byte [haspci],0            ; a line set to level belongs to PCI
         je   .ne
         mov  dx,4D1h
         in   al,dx
@@ -739,8 +783,9 @@ pickirq:mov  si,.order
         ret
 .order  db 10,5,11,9,3,7,15,12,4,0
 
-; ======================= stare karty ISA =======================
+; ======================= old ISA cards =======================
 scan_isa:
+        call is_znote
         mov  bp,is_3c515
         mov  si,l_515
         call each
@@ -750,6 +795,21 @@ scan_isa:
         call each
         mov  bp,is_pro10
         mov  si,l_pro10
+        call each
+        mov  bp,is_hp                   ; recognised by reading only
+        mov  si,l_hp
+        call each
+        mov  bp,is_hpp
+        mov  si,l_hp
+        call each
+        mov  bp,is_il
+        mov  si,l_il
+        call each
+        mov  bp,is_depca
+        mov  si,l_depca
+        call each
+        mov  bp,is_at17
+        mov  si,l_at17
         call each
         mov  bp,is_wd
         mov  si,l_wd
@@ -762,10 +822,20 @@ scan_isa:
         call each
         mov  bp,is_ne
         mov  si,l_ne
-each:   lodsw                           ; wywolaj BP dla kazdego adresu z listy SI
+        call each
+        mov  bp,is_3c501                ; from here on the probes write to ports
+        mov  si,l_501
+        call each
+        call id507
+        mov  bp,is_3c507
+        mov  si,l_507
+        call each
+        mov  bp,is_3c505
+        mov  si,l_505
+each:   lodsw                           ; call BP for every address in the SI list
         or   ax,ax
         jz   .r
-        mov  cx,[npnp]                  ; karty znalezione przez PnP pomijamy
+        mov  cx,[npnp]                  ; addresses of cards already found are skipped
         mov  di,pnpios
         jcxz .go
         repne scasw
@@ -773,8 +843,20 @@ each:   lodsw                           ; wywolaj BP dla kazdego adresu z listy 
 .go:    mov  [io],ax
         push si
         push bp
+        push ax
+        push word [cnt]
         call bp
-        pop  bp
+        pop  cx
+        pop  ax
+        cmp  cl,[cnt]
+        je   .n
+        mov  bx,[npnp]
+        cmp  bx,8
+        jae  .n
+        inc  word [npnp]
+        add  bx,bx
+        mov  [bx+pnpios],ax
+.n:     pop  bp
         pop  si
         jmp  each
 .r:     ret
@@ -786,9 +868,16 @@ l_pro10 dw 300h,210h,240h,280h,2C0h,200h,320h,340h,360h,220h,230h,250h,260h,270h
 l_wd    dw 280h,300h,240h,380h,2A0h,2C0h,2E0h,320h,340h,360h,0
 l_503   dw 300h,310h,330h,350h,250h,280h,2A0h,2E0h,0
 l_lance dw 300h,320h,340h,360h,0
+l_hp    dw 300h,320h,340h,280h,2C0h,200h,240h,0
+l_il    dw 300h,360h,320h,340h,280h,200h,220h,240h,260h,2A0h,2C0h,2E0h,380h,0
+l_depca dw 300h,200h,0
+l_at17  dw 260h,280h,2A0h,240h,340h,320h,380h,300h,0    ; in the order of the chip's configuration register
+l_501   dw 300h,280h,0
+l_507   dw 300h,320h,340h,280h,0
+l_505   dw 300h,280h,310h,0
 l_ne    dw 300h,320h,340h,360h,280h,2A0h,2C0h,240h,380h,0
 
-; 3C509: sekwencja na porcie identyfikacyjnym, potem numer producenta z EEPROM
+; 3C509: sequence on the identification port, then the manufacturer number from EEPROM
 is_3c509:
         mov  dx,110h
 .p:     xor  al,al
@@ -812,9 +901,9 @@ is_3c509:
         jnc  .n
         xor  al,0CFh
 .n:     loop .s
-        mov  al,0D0h                    ; skasuj znaczniki kart
+        mov  al,0D0h                    ; clear the card tags
         out  dx,al
-        mov  al,87h                     ; czytaj slowo 7
+        mov  al,87h                     ; read word 7
         out  dx,al
         call ms1
         call ms1
@@ -833,7 +922,7 @@ is_3c509:
         jmp  found
 .r:     ret
 
-; Intel EtherExpress 16: obrotowy identyfikator BABAh, tylko odczyt
+; Intel EtherExpress 16: rotating identifier BABAh, read only
 is_exp16:
         xor  bx,bx
         mov  cx,4
@@ -855,7 +944,7 @@ is_exp16:
         mov  word [nam],n_exp16
         jmp  found
 .r:     ret
-; Intel PRO/10 ISA (82595): licznik obrotowy w bitach 6-7
+; Intel PRO/10 ISA (82595): rotating counter in bits 6-7
 is_pro10:
         INB  2
         mov  ah,al
@@ -871,7 +960,7 @@ is_pro10:
         cmp  al,40h
         jne  .r
         loop .l
-        mov  bl,7                       ; mapa IRQ i numer wyboru z EEPROM
+        mov  bl,7                       ; IRQ map and selection number from EEPROM
         call .ee
         mov  bp,ax
         mov  bl,1
@@ -879,32 +968,37 @@ is_pro10:
         and  ax,7
         mov  cx,ax
         mov  dx,n_pro10
-        or   bp,bp                      ; EPROPKT zawiesza sie na pustej mapie
+        or   bp,bp                      ; EPROPKT hangs on an empty map
         jz   nodrv
         cmp  bp,-1
         je   nodrv
         jcxz .low
-.skip:  lea  ax,[bp-1]                  ; skasuj CX najmlodszych jedynek
+.skip:  lea  ax,[bp-1]                  ; clear the CX lowest set bits
         and  bp,ax
         jz   nodrv
         loop .skip
 .low:   bsf  ax,bp
         cmp  al,2
         jne  .irq
-        in   al,0A1h                    ; IRQ 2 to na AT linia 9, a EPROPKT jej nie odmaskowuje
+        in   al,0A1h                    ; IRQ 2 is line 9 on an AT, and EPROPKT does not unmask it
         and  al,0FDh
         out  0A1h,al
-        xor  al,al                      ; "0" = sterownik sam czyta IRQ z EEPROM
+        xor  al,al                      ; "0" = the driver reads the IRQ from EEPROM itself
 .irq:   mov  [irq],al
         mov  word [tpl],t_epro
         mov  word [nam],n_pro10
+        call found
+        cmp  byte [irq],0
+        jne  .2nd
+        mov  byte [irq],9
+.2nd:   mov  word [tpl],t_lan595         ; other boards with this chip
         jmp  found
 .r:     ret
-.ee:    OUTB 0,80h                      ; BL = slowo EEPROM -> AX; bank 2, rejestr 0Ah
+.ee:    OUTB 0,80h                      ; BL = EEPROM word -> AX; bank 2, register 0Ah
         add  dx,0Ah
         mov  al,2
         out  dx,al
-        or   bx,180h                    ; 110b i 6 bitow adresu
+        or   bx,180h                    ; 110b and 6 address bits
         shl  bx,7
         mov  cx,9
 .o:     mov  al,2
@@ -942,7 +1036,7 @@ is_pro10:
         in   al,61h
         pop  ax
         ret
-; 3C515 poza trybem PnP: rejestr zasobow pod I/O+2002h powtarza adres i IRQ, potem numer producenta z EEPROM
+; 3C515 outside PnP mode: the resource register at I/O+2002h repeats the address and IRQ, then the manufacturer number from EEPROM
 is_3c515:
         mov  dx,[io]
         mov  bx,dx
@@ -952,7 +1046,7 @@ is_3c515:
         and  bx,1F0h
         jnz  .r
         and  ax,15
-        mov  bx,9EB8h                   ; dozwolone IRQ
+        mov  bx,9EB8h                   ; allowed IRQs
         bt   bx,ax
         jnc  .r
         mov  [irq],al
@@ -976,8 +1070,8 @@ is_3c515:
         jmp  found
 .r:     ret
 
-; WD80x3 / SMC Elite: suma adresu MAC w PROM (I/O+8..15) = FFh, tylko odczyt
-is_wd:  xor  bx,bx                      ; BL = suma, BH = suma logiczna
+; WD80x3 / SMC Elite: sum of the MAC address in the PROM (I/O+8..15) = FFh, read only
+is_wd:  xor  bx,bx                      ; BL = sum, BH = logical OR
         mov  cx,8
         mov  dx,[io]
         add  dx,8
@@ -999,7 +1093,7 @@ is_wd:  xor  bx,bx                      ; BL = suma, BH = suma logiczna
         INB  9
         or   al,ah
         jz   .r
-        mov  cx,8                       ; pierwsze 8 portow = kopia PROM: stara 8003E
+        mov  cx,8                       ; first 8 ports = copy of the PROM: old 8003E
         mov  dx,[io]
         mov  byte [old],1
 .a:     in   al,dx
@@ -1015,12 +1109,13 @@ is_wd:  xor  bx,bx                      ; BL = suma, BH = suma logiczna
         jne  .defm
         INB  7
         and  al,0F0h
-        mov  dx,n_ultra
+        mov  word [tpl],t_smc8
+        mov  word [nam],n_ultra
         cmp  al,20h
-        je   nodrv
+        je   found
         cmp  al,40h
-        je   nodrv
-        INB  0                          ; adres pamieci wspoldzielonej
+        je   found
+        INB  0                          ; shared memory address
         or   al,al
         jz   .defm
         cmp  al,0FFh
@@ -1034,7 +1129,7 @@ is_wd:  xor  bx,bx                      ; BL = suma, BH = suma logiczna
 .h:     or   al,al
         jnz  .h1
         mov  al,1
-.h1:    movzx bx,al                     ; segment = (r0&3F)<<9 + (wys<<15)
+.h1:    movzx bx,al                     ; segment = (r0&3F)<<9 + (high<<15)
         shl  bx,15
         movzx ax,ah
         and  al,3Fh
@@ -1043,21 +1138,9 @@ is_wd:  xor  bx,bx                      ; BL = suma, BH = suma logiczna
         mov  [mem],ax
         cmp  ax,0A000h
         jae  .irq
-.defm:  OUTB 0,0                        ; odlacz pamiec karty, gdyby zostawil ja poprzedni sterownik
-        mov  si,.mems                   ; adres ustawia sterownik: pierwsze puste 16 KB
-.dm:    lodsw
-        mov  [mem],ax
-        cmp  ax,0D001h
-        je   .irq
-        push es
-        mov  es,ax
-        xor  di,di
-        mov  cx,2000h
-        mov  ax,-1
-        repe scasw
-        pop  es
-        jne  .dm
-.irq:   push word [io]                  ; najpierw pomiar; rejestry maja tylko karty bez zworek
+.defm:  OUTB 0,0                        ; disconnect the card memory in case a previous driver left it on
+        call freeseg                    ; the driver sets the address
+.irq:   push word [io]                  ; measure first; only jumperless cards have the registers
         add  word [io],10h
         call irq8390
         pop  word [io]
@@ -1081,9 +1164,8 @@ is_wd:  xor  bx,bx                      ; BL = suma, BH = suma logiczna
         jmp  found
 .r:     ret
 .irqs   db 9,3,5,7,10,11,15,4
-.mems   dw 0D000h,0D800h,0D400h,0CC00h,0C800h,0D001h
 
-; 3C503: pojedyncze bity w rejestrach zworek (I/O+403h/404h) i OUI w PROM
+; 3C503: single bits in the jumper registers (I/O+403h/404h) and the OUI in the PROM
 is_3c503:
         INB  403h
         or   al,al
@@ -1114,7 +1196,7 @@ is_3c503:
         je   .y
         OUTB 406h,[old]
 .r:     ret
-.y:     mov  word [irqmask],38h         ; programowe: 5, 3, 4
+.y:     mov  word [irqmask],38h         ; software selected: 5, 3, 4
         call pickirq
         jnc  .go
         mov  byte [irq],5
@@ -1122,22 +1204,24 @@ is_3c503:
         mov  word [nam],n_3c503
         jmp  found
 
-; LANCE / PCnet-ISA: podpis 'WW' i bit STOP po resecie
+; LANCE / PCnet-ISA: 'WW' signature ('RD' on the NI6510 EtherBlaster) and the STOP bit after a reset
 is_lance:
         mov  dx,[io]
         add  dx,0Eh
         in   ax,dx
         cmp  ax,5757h
+        je   .ww
+        cmp  ax,4452h
         jne  .r
-        add  dx,6                       ; 14h: reset
+.ww:    add  dx,6                       ; 14h: reset
         in   ax,dx
         xor  ax,ax
         call .csr
         cmp  ax,4
         jne  .r
-        mov  word [tpl],t_ne2100        ; zwykly LANCE
+        mov  word [tpl],t_ne2100        ; plain LANCE
         mov  word [nam],n_lance
-        mov  ax,88                      ; PCnet podaje numer ukladu
+        mov  ax,88                      ; the PCnet gives its chip number
         call .csr
         mov  bx,ax
         and  ax,0FFFh
@@ -1145,7 +1229,7 @@ is_lance:
         jne  .find
         mov  word [tpl],t_pcisa
         mov  word [nam],n_pcisa
-.find:  xor  eax,eax                    ; blok inicjujacy: same zera, puste pierscienie
+.find:  xor  eax,eax                    ; initialisation block: all zeros, empty rings
         mov  di,lblk
         mov  cx,10
         rep  stosd
@@ -1160,13 +1244,13 @@ is_lance:
         mov  ebx,eax
         mov  byte [irq],5
         mov  byte [dma],5
-        in   al,0D0h                    ; kanaly stale zajete omijamy
+        in   al,0D0h                    ; skip permanently occupied channels
         and  al,0F0h
         mov  [dbusy],al
         mov  si,.dmas
 .d:     lodsb
         or   al,al
-        jz   .go                        ; nie ustalono: zostaja wartosci domyslne
+        jz   .go                        ; not determined: keep the defaults
         movzx cx,al
         cmp  al,3
         je   .d1
@@ -1174,7 +1258,7 @@ is_lance:
         jc   .d
 .d1:    call .dmaon
         cli
-        mov  ax,1                       ; adres bloku
+        mov  ax,1                       ; block address
         mov  cx,bx
         call .wcsr
         mov  ax,2
@@ -1191,11 +1275,11 @@ is_lance:
         pop  bx
         mov  di,ax
         xor  ax,ax
-        mov  cx,41h                     ; inicjuj z przerwaniem
+        mov  cx,41h                     ; initialise with an interrupt
         call .wcsr
         mov  cx,5
         call delay_ms
-        call irr                        ; najpierw linia: odczyt CSR0 moze ja opuscic
+        call irr                        ; the line first: reading CSR0 may drop it
         not  di
         and  ax,di
         and  ax,9EB8h
@@ -1203,7 +1287,7 @@ is_lance:
         xor  ax,ax
         call .csr
         mov  bp,ax
-        xor  ax,ax                      ; stop, potem zwolnij DMA
+        xor  ax,ax                      ; stop, then release DMA
         mov  cx,7F04h
         call .wcsr
         mov  dx,[io]
@@ -1217,7 +1301,7 @@ is_lance:
         sti
         mov  al,[si-1]
         call .dmaoff
-        test bp,100h                    ; IDON = uklad dostal szyne
+        test bp,100h                    ; IDON = the chip got the bus
         jz   .d
         mov  al,[si-1]
         mov  [dma],al
@@ -1227,13 +1311,22 @@ is_lance:
 .go:    call found
         cmp  word [tpl],t_ne2100
         je   .r
-        mov  word [tpl],t_ne2100        ; gdy PCNTPK zawiedzie, ta sama karta ze sterownikiem NE2100
+        mov  word [tpl],t_ne2100        ; if PCNTPK fails, the same card with the NE2100 driver
+        call found
+        mov  dx,[io]                    ; and an Allied Telesis card also with its own
+        in   ax,dx
+        or   ax,ax
+        jnz  .r
+        INB  2
+        cmp  al,0F4h
+        jne  .r
+        mov  word [tpl],t_at15
         jmp  found
 .r:     ret
 .dmas   db 5,6,7,3,0
 .dmaon: mov  ah,al
         and  al,3
-        or   al,0C0h                    ; tryb kaskadowy
+        or   al,0C0h                    ; cascade mode
         cmp  ah,3
         je   .d3
         out  0D6h,al
@@ -1253,13 +1346,13 @@ is_lance:
 .f3:    mov  al,7
         out  0Ah,al
         ret
-.csr:   mov  dx,[io]                    ; AX = numer rejestru -> AX = wartosc
+.csr:   mov  dx,[io]                    ; AX = register number -> AX = value
         add  dx,12h
         out  dx,ax
         sub  dx,2
         in   ax,dx
         ret
-.wcsr:  mov  dx,[io]                    ; AX = numer, CX = wartosc
+.wcsr:  mov  dx,[io]                    ; AX = number, CX = value
         add  dx,12h
         out  dx,ax
         sub  dx,2
@@ -1267,22 +1360,23 @@ is_lance:
         out  dx,ax
         ret
 
-; NE1000/NE2000: licznik kolizji kasowany odczytem, potem PROM
+; NE1000/NE2000: collision counter cleared by reading, then the PROM
 is_ne:  INB  0
         cmp  al,0FFh
         je   .r
         mov  [old],al
-        OUTB 0,61h                      ; strona 1, stop
+        OUTB 0,61h                      ; page 1, stop
         INB  0Dh
         mov  [old+1],al
         OUTB 0Dh,0FFh
-        OUTB 0,20h                      ; strona 0
+        OUTB 0,20h                      ; page 0
         INB  0Dh
         INB  0Dh
         or   al,al
         jz   .ne
         OUTB 0,[old]
         OUTB 0Dh,[old+1]
+        jmp  is_ni50
 .r:     ret
 .ne:    INB  1Fh                        ; reset
         out  dx,al
@@ -1305,7 +1399,7 @@ is_ne:  INB  0
         jne  .p
         cmp  word [prom+30],5757h
         je   .go
-.p:     mov  si,prom                    ; klon bez podpisu: bajty podwojone i sensowny MAC
+.p:     mov  si,prom                    ; clone without a signature: doubled bytes and a sensible MAC
         mov  cx,6
         xor  bx,bx
 .d:     lodsw
@@ -1314,12 +1408,17 @@ is_ne:  INB  0
         or   bl,al
         loop .d
         or   bl,bl
-        jz   .r
+        jz   is_et16
         test byte [prom],1
-        jnz  .r
+        jnz  is_et16
+        mov  eax,[prom]                 ; one byte repeated is some other card's register
+        cmp  eax,[prom+4]
+        jne  .go
+        cmp  eax,[prom+8]
+        je   is_et16
         jmp  .go
 .n1:    cmp  word [prom+14],5757h
-        jne  .r
+        jne  is_et16
         mov  word [nam],n_ne1
         mov  word [tpl],t_ne1
 .go:    call irq8390
@@ -1327,9 +1426,9 @@ is_ne:  INB  0
 .seq    db 0,21h, 0Eh,48h, 0Ah,0, 0Bh,0, 0Fh,0, 7,0FFh, 0Ch,20h, 0Dh,2
         db 0Ah,32, 0Bh,0, 8,0, 9,0, 0,0Ah, 0FFh,0FFh
 
-; Ktore IRQ podnosi uklad 8390 pod [io]? Linie zostaja zamaskowane, czytamy tylko IRR kontrolera.
-; Sposob 1: puste zdalne DMA. Sposob 2: nadanie w petli wewnetrznej (nic nie wychodzi na kabel).
-; CF=1: nie udalo sie, [irq]=3 (najczestsza zworka)
+; Which IRQ does the 8390 at [io] raise? The lines stay masked, only the controller's IRR is read.
+; Method 1: empty remote DMA. Method 2: transmission in internal loopback (nothing goes out on the cable).
+; CF=1: failed, [irq]=3 (the most common jumper setting)
 irq8390:mov  byte [irq],3
         mov  cx,4
 .try:   push cx
@@ -1353,7 +1452,7 @@ irq8390:mov  byte [irq],3
         call .quiet
         mov  si,.s3
         call regseq
-        call irrbase                    ; nie zostawiaj po sobie zapamietanego przerwania
+        call irrbase                    ; do not leave a latched interrupt behind
         pop  ax
         sti
         pop  cx
@@ -1372,7 +1471,7 @@ irq8390:mov  byte [irq],3
 .s1     db 0Ah,0, 0Bh,0, 0Fh,50h, 0,0Ah, 0FFh,0FFh
 .s2     db 0Dh,2, 0Ch,20h, 4,40h, 5,60, 6,0, 7,0FFh, 0Fh,0Bh, 0,22h, 0,26h, 0FFh,0FFh
 .s3     db 0Dh,0, 0FFh,0FFh
-regseq: lodsw                           ; pary rejestr, wartosc; FFh konczy
+regseq: lodsw                           ; register, value pairs; FFh ends the list
         cmp  al,0FFh
         je   .r
         movzx dx,al
@@ -1381,7 +1480,7 @@ regseq: lodsw                           ; pary rejestr, wartosc; FFh konczy
         out  dx,al
         jmp  regseq
 .r:     ret
-; IRR po skasowaniu starych, zapamietanych zgloszen na zamaskowanych liniach (wywolac z cli, niszczy BX, SI)
+; IRR after clearing old requests latched on masked lines (call with cli, destroys BX, SI)
 irrbase:call irr
         and  ax,9EB8h
         jz   irr
@@ -1398,11 +1497,11 @@ irrbase:call irr
         in   al,21h
         mov  [.mask],ax
         bt   ax,si
-        jnc  .d9                        ; linia odslonieta: ma wlasciciela
+        jnc  .d9                        ; unmasked line: it has an owner
         btr  ax,si
         cmp  si,8
         jb   .d1
-        and  al,0FBh                    ; kaskada
+        and  al,0FBh                    ; cascade
 .d1:    mov  cx,ax
         xor  ax,ax
         mov  es,ax
@@ -1432,7 +1531,7 @@ irrbase:call irr
         pop  bx
         ret
 .isr:   push ax
-        mov  ax,[cs:.mask]              ; raz wystarczy, takze gdy linia trzyma poziom
+        mov  ax,[cs:.mask]              ; once is enough, also when the line holds its level
         out  21h,al
         mov  al,ah
         out  0A1h,al
@@ -1457,26 +1556,27 @@ irr:    mov  al,0Ah
         pop  ax
         ret
 
+%include "oldisa.inc"
 %include "util.inc"
 delay_t equ delay_ms.ticks
-%define IOOPT                           ; brak portow sprawdza pcimatch
+%define IOOPT                           ; pcimatch checks for missing ports
 %include "pci.inc"
 %include "eisa.inc"
 
 %include "nicdb.inc"
 m_sig   db 'PKT DRVR'
 m_set   db 'SET NIC=',0
-m_found db 'Karta: $'
-m_cmd   db 13,10,'Laduje: $'
+m_found db 'Card: $'
+m_cmd   db 13,10,'Loading: $'
 m_crlf  db 13,10,'$'
-m_nodrv db ' - brak sterownika w tej wersji.',13,10,'$'
-m_unk   db 'Nieznana karta sieciowa PCI $'
-m_noio  db ' - BIOS nie przydzielil portow I/O.',13,10,'$'
-m_noirq db ' - BIOS nie przydzielil IRQ.',13,10,'$'
-m_werr  db 'Nie moge zapisac pliku.',13,10,'$'
-m_usage db 'Uzycie: NETDET n PLIK.BAT | NETDET /c',13,10,'$'
+m_nodrv db ' - no driver in this version.',13,10,'$'
+m_unk   db 'Unknown PCI network card $'
+m_noio  db ' - the BIOS assigned no I/O ports.',13,10,'$'
+m_noirq db ' - the BIOS assigned no IRQ.',13,10,'$'
+m_werr  db 'Cannot write the file.',13,10,'$'
+m_usage db 'Usage: NETDET n FILE.BAT | NETDET /c',13,10,'$'
 want    db 1
-cnt     db 0
+cnt     db 0,0
 haspci  db 0
 lastbus db 0
 multi   db 0
@@ -1491,6 +1591,8 @@ reserr  db 0
 cardno  db 0
 seen    db 0
 old     db 0,0
+sysbus  db 0
+scbst   db 0
 align 2
 wantbdf dw -1
 pcibdf  dw 0
@@ -1512,6 +1614,9 @@ iomin   dw 0
 iomax   dw 0
 iostep  dw 0
 irqmask dw 0
+trig    dw 0
+quiet   dw 0
+msize   dw 0
 idbuf   dd 0
 pcisave times 7 dd 0
 fname   times 64 db 0

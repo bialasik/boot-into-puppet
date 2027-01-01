@@ -1,5 +1,5 @@
-; GFX tryb - rysuje wzor w trybie graficznym i czeka na klawisz (test zrzutow ekranu). Argument: jedna litera
-;   a = 13h, x = tryb X 320x240, c = 12h, e = 0Dh, 4 = CGA 4, 6 = CGA 6, z = zawies sie w petli (przerwania wlaczone)
+; GFX mode - draws a pattern in a graphics mode and waits for a key (screenshot test). Argument: one letter
+;  a = 13h, x = mode X 320x240, c = 12h, e = 0Dh, 4 = CGA 4, 6 = CGA 6, z = hang in a loop (interrupts on)
 bits 16
 cpu 386
 org 100h
@@ -18,7 +18,7 @@ org 100h
         int  10h
         cmp  bl,'x'
         jne  .d
-        mov  dx,3C4h                    ; tryb X
+        mov  dx,3C4h                    ; mode X
         mov  ax,0604h
         out  dx,ax
         mov  ax,0100h
@@ -62,7 +62,7 @@ org 100h
         dec  bp
         jnz  .p
         jmp  .k
-.d:     mov  cx,0                       ; punkty przez BIOS: kolor zalezy od X i Y
+.d:     mov  cx,0                       ; pixels through the BIOS: the colour depends on X and Y
 .y:     mov  dx,cx
         push cx
         mov  cx,0
